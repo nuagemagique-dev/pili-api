@@ -12,12 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The order status has exactly two SQL writers: OrderRepository.Update (reached only from
-// orderService.UpdateOrder, the chokepoint the status observer hangs on) and
-// OrderRepository.CancelStaleTestOrders (store-review test orders, which are never pushed anywhere).
-// This guard reads the Go sources, so a third writer (a new UPDATE orders SET order_status, or a second
-// caller of OrderRepository.Update) fails here and has to be wired through the service on purpose.
-func TestOrderStatusHasExactlyTwoSQLWriters(t *testing.T) {
+// The order status has exactly three SQL writers: OrderRepository.Update (reached only from
+// orderService.UpdateOrder, the chokepoint the status observer hangs on),
+// OrderRepository.CancelStaleTestOrders (store-review test orders, which are never pushed anywhere)
+// and OrderRepository.CompleteInProgressOrders (the nightly close, whose orderService.CloseDay reports
+// every completion to the status observer itself). This guard reads the Go sources, so a fourth writer
+// (a new UPDATE orders SET order_status, or a second caller of OrderRepository.Update) fails here and
+// has to be wired through the service on purpose.
+func TestOrderStatusHasExactlyThreeSQLWriters(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	var sources = map[string]string{}
 	for _, dir := range []string{"internal", "cmd", "pkg"} {
@@ -51,8 +53,12 @@ func TestOrderStatusHasExactlyTwoSQLWriters(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t,
-		[]string{"internal/modules/order/infrastructure/repository.go", "internal/modules/order/infrastructure/repository.go"},
-		writers, "OrderRepository.Update and CancelStaleTestOrders are the only SQL writers of orders.order_status")
+		[]string{
+			"internal/modules/order/infrastructure/repository.go",
+			"internal/modules/order/infrastructure/repository.go",
+			"internal/modules/order/infrastructure/repository.go",
+		},
+		writers, "OrderRepository.Update, CancelStaleTestOrders and CompleteInProgressOrders are the only SQL writers of orders.order_status")
 
 	// OrderRepository.Update has a single caller: orderService.UpdateOrder.
 	var callers []string

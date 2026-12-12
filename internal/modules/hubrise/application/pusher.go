@@ -113,7 +113,7 @@ func (p *OrderPusher) enqueueCreate(ctx context.Context, orderID uuid.UUID) (boo
 }
 
 // OrderStatusChanged queues the status PATCH of a pushed order. Each transition gets its own row,
-// frozen at the target status, so a sequence CONFIRMED, PREPARING, CONFIRMED is sent as three
+// frozen at the target status, so a sequence PREPARING, AWAITING_PICK_UP, PREPARING is sent as three
 // PATCHes in order. historyID is the id of the status history row (uuid.Nil when it could not be
 // written), which makes the dedupe key of the row unique per transition.
 func (p *OrderPusher) OrderStatusChanged(ctx context.Context, orderID uuid.UUID, newStatus string, historyID uuid.UUID) error {

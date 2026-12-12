@@ -135,8 +135,8 @@ func TestHubriseStatusEventsDriveTheOrderLikeTheDashboard(t *testing.T) {
 
 	t.Run("accepted confirms the order and tells everyone", func(t *testing.T) {
 		h.epos(remote.ID, pkghubrise.StatusAccepted)
-		assert.Equal(t, "CONFIRMED", orderStatusInDB(t, env, id))
-		assert.Equal(t, []string{"PENDING", "CONFIRMED"}, env.historyOf(t, id))
+		assert.Equal(t, "PREPARING", orderStatusInDB(t, env, id))
+		assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, id))
 		env.Mail.WaitSubject(t, c.email, "Order confirmed")
 		require.Eventually(t, func() bool { return len(alertsFor(env.APNs, c.ios, order.ID)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		// The subscription saw the order (the first publication is the one of the placed order or this one).
@@ -144,7 +144,7 @@ func TestHubriseStatusEventsDriveTheOrderLikeTheDashboard(t *testing.T) {
 		for range 3 {
 			select {
 			case o := <-updatedAll:
-				seen = seen || (o.ID.String() == order.ID && string(o.Status) == "CONFIRMED")
+				seen = seen || (o.ID.String() == order.ID && string(o.Status) == "PREPARING")
 			case <-time.After(2 * time.Second):
 			}
 			if seen {
@@ -152,6 +152,15 @@ func TestHubriseStatusEventsDriveTheOrderLikeTheDashboard(t *testing.T) {
 			}
 		}
 		assert.True(t, seen, "the dashboards were told")
+	})
+
+	t.Run("in_preparation finds the order already PREPARING and changes nothing", func(t *testing.T) {
+		h.epos(remote.ID, pkghubrise.StatusInPreparation)
+		assert.Equal(t, "PREPARING", orderStatusInDB(t, env, id))
+		assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, id), "no transition")
+		assert.Zero(t, h.patches(), "nothing sent back")
+		assert.Zero(t, env.hubriseRows(t, order.ID, "order_status"))
+		assert.Len(t, alertsFor(env.APNs, c.ios, order.ID), 1, "no second push to the customer")
 	})
 
 	t.Run("ready for collection sends the ready e-mail", func(t *testing.T) {
@@ -165,7 +174,7 @@ func TestHubriseStatusEventsDriveTheOrderLikeTheDashboard(t *testing.T) {
 		assert.Equal(t, "PICKED_UP", orderStatusInDB(t, env, id))
 	})
 
-	assert.Equal(t, []string{"PENDING", "CONFIRMED", "AWAITING_PICK_UP", "PICKED_UP"}, env.historyOf(t, id))
+	assert.Equal(t, []string{"PENDING", "PREPARING", "AWAITING_PICK_UP", "PICKED_UP"}, env.historyOf(t, id))
 	assert.Zero(t, h.patches(), "no echo back to HubRise")
 	assert.Zero(t, env.hubriseRows(t, order.ID, "order_status"), "nothing queued either")
 	assert.Zero(t, h.srv.RequestsTo(http.MethodPost, "/v1/location/orders"), "and no second order")
@@ -181,16 +190,16 @@ func TestHubriseEventNextToALocalPatchIsReconciledWithTheOrderAsHubRiseHasIt(t *
 	id := uuid.MustParse(order.ID)
 	remote := h.pushOrder(order.ID)
 
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 	h.drainAll()
 	assert.Equal(t, 1, h.patches(), "the dashboard's change went out")
 	h.srv.ClearRequests()
 
-	h.epos(remote.ID, pkghubrise.StatusInPreparation)
-	assert.Equal(t, "PREPARING", orderStatusInDB(t, env, id))
+	h.epos(remote.ID, pkghubrise.StatusAwaitingCollection)
+	assert.Equal(t, "AWAITING_PICK_UP", orderStatusInDB(t, env, id))
 	assert.Len(t, h.srv.RequestsTo(http.MethodGet, "/v1/location/orders/"), 1, "read again, not trusted")
 	assert.Zero(t, h.patches())
-	assert.Equal(t, []string{"PENDING", "CONFIRMED", "PREPARING"}, env.historyOf(t, id))
+	assert.Equal(t, []string{"PENDING", "PREPARING", "AWAITING_PICK_UP"}, env.historyOf(t, id))
 }
 
 // A remote cancel of an order that was not paid online goes through the whole cancel path.
@@ -330,9 +339,9 @@ func TestHubriseCallbackReplayAndForgery(t *testing.T) {
 	}
 	_, err := h.sync.Processor.ProcessOnce(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, "CONFIRMED", orderStatusInDB(t, env, id))
+	assert.Equal(t, "PREPARING", orderStatusInDB(t, env, id))
 	assert.Equal(t, 1, countRows(t, env.TestContext, `SELECT count(*) FROM hubrise_events`))
-	assert.Equal(t, []string{"PENDING", "CONFIRMED"}, env.historyOf(t, id), "applied once")
+	assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, id), "applied once")
 }
 
 // The transitioner reports what the order service says, and maps the one error the sync treats
@@ -342,7 +351,7 @@ func TestHubriseOrderTransitionerErrors(t *testing.T) {
 	_ = env.withHubriseSync(t)
 	tr := resolver.HubriseOrderTransitioner{Resolver: env.Resolver}
 
-	err := tr.Transition(t.Context(), uuid.New(), hubApp.OrderChange{Status: "CONFIRMED"})
+	err := tr.Transition(t.Context(), uuid.New(), hubApp.OrderChange{Status: "PREPARING"})
 	require.Error(t, err)
 	appErr, ok := apperr.From(err)
 	require.True(t, ok)

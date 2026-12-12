@@ -67,22 +67,22 @@ func TestUpdateOrderMutationReportsTransitionsToTheStatusObserver(t *testing.T) 
 	c := env.newPushCustomer(t, "observer", false)
 	id := env.seedOrderRow(t, c.id, "PENDING", "PICKUP", "en")
 
-	env.mustUpdateOrder(t, id, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+	env.mustUpdateOrder(t, id, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 	require.Equal(t, 1, obs.count())
 	gotID, gotStatus, gotHistory := obs.last()
 	assert.Equal(t, id, gotID)
-	assert.Equal(t, orderDomain.OrderStatusConfirmed, gotStatus)
+	assert.Equal(t, orderDomain.OrderStatusPreparing, gotStatus)
 	assert.Equal(t, env.lastHistoryID(t, id), gotHistory)
 
-	env.mustUpdateOrder(t, id, map[string]any{"status": "CONFIRMED"})
+	env.mustUpdateOrder(t, id, map[string]any{"status": "PREPARING"})
 	env.mustUpdateOrder(t, id, map[string]any{"estimatedReadyTime": inMinutes(45)})
 	assert.Equal(t, 1, obs.count(), "no status change, no report")
 
+	env.mustUpdateOrder(t, id, map[string]any{"status": "AWAITING_PICK_UP"})
 	env.mustUpdateOrder(t, id, map[string]any{"status": "PREPARING"})
-	env.mustUpdateOrder(t, id, map[string]any{"status": "CONFIRMED"})
 	assert.Equal(t, 3, obs.count(), "going back is a transition too")
 	_, gotStatus, gotHistory = obs.last()
-	assert.Equal(t, orderDomain.OrderStatusConfirmed, gotStatus)
+	assert.Equal(t, orderDomain.OrderStatusPreparing, gotStatus)
 	assert.Equal(t, env.lastHistoryID(t, id), gotHistory)
 }
 
@@ -92,7 +92,7 @@ func TestRefusedUpdatesAreNotReportedToTheStatusObserver(t *testing.T) {
 	obs := &statusRecorder{}
 	env.Resolver.OrderService.SetStatusObserver(obs)
 
-	_, oerr := env.updateOrderAs(t, uuid.New(), map[string]any{"status": "CONFIRMED"})
+	_, oerr := env.updateOrderAs(t, uuid.New(), map[string]any{"status": "PREPARING"})
 	require.NotNil(t, oerr)
 	assert.Zero(t, obs.count())
 }
@@ -117,16 +117,16 @@ func TestApplyOrderUpdateWithTheHubriseOriginIsNotEchoed(t *testing.T) {
 		order := env.placeOrder(t, c, "en")
 		id := uuid.MustParse(order.ID)
 		env.Mail.WaitSubject(t, c.email, "Order received, awaiting confirmation")
-		confirmed := orderDomain.OrderStatusConfirmed
+		preparing := orderDomain.OrderStatusPreparing
 		eta := time.Now().Add(30 * time.Minute)
 
 		got, err := env.Resolver.ApplyOrderUpdate(utils.WithOrigin(env.ctxFor("", false, "en"), utils.OriginHubrise), id,
-			model.UpdateOrderInput{Status: &confirmed, EstimatedReadyTime: &eta})
+			model.UpdateOrderInput{Status: &preparing, EstimatedReadyTime: &eta})
 
 		require.NoError(t, err)
-		assert.Equal(t, "CONFIRMED", string(got.Status))
-		assert.Equal(t, "CONFIRMED", orderStatusInDB(t, env, id))
-		assert.Equal(t, []string{"PENDING", "CONFIRMED"}, env.historyOf(t, id))
+		assert.Equal(t, "PREPARING", string(got.Status))
+		assert.Equal(t, "PREPARING", orderStatusInDB(t, env, id))
+		assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, id))
 		assert.Equal(t, id, recvOrder(t, updatedAll).ID)
 		env.Mail.WaitSubject(t, c.email, "Order confirmed")
 		require.Eventually(t, func() bool { return len(alertsFor(env.APNs, c.ios, order.ID)) == 1 }, 20*time.Second, 20*time.Millisecond)
@@ -168,15 +168,15 @@ func TestApplyOrderUpdateWithTheHubriseOriginIsNotEchoed(t *testing.T) {
 
 	t.Run("without the marker the same call is reported", func(t *testing.T) {
 		id := env.seedOrderRow(t, c.id, "PENDING", "PICKUP", "en")
-		confirmed := orderDomain.OrderStatusConfirmed
+		preparing := orderDomain.OrderStatusPreparing
 
-		_, err := env.Resolver.ApplyOrderUpdate(env.ctxFor("", false, "en"), id, model.UpdateOrderInput{Status: &confirmed})
+		_, err := env.Resolver.ApplyOrderUpdate(env.ctxFor("", false, "en"), id, model.UpdateOrderInput{Status: &preparing})
 
 		require.NoError(t, err)
 		require.Equal(t, 1, obs.count())
 		gotID, gotStatus, gotHistory := obs.last()
 		assert.Equal(t, id, gotID)
-		assert.Equal(t, orderDomain.OrderStatusConfirmed, gotStatus)
+		assert.Equal(t, orderDomain.OrderStatusPreparing, gotStatus)
 		assert.Equal(t, env.lastHistoryID(t, id), gotHistory)
 	})
 }

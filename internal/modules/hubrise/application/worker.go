@@ -566,7 +566,10 @@ func (w *OutboxWorker) sendStatus(ctx context.Context, b *batch, item domain.Out
 	case target == last:
 		w.skip(ctx, item, "HubRise already has this status")
 		return
-	case last.Final() && !target.Final():
+	case last.Final():
+		// A final HubRise status is never overwritten: not by an open status, and not by another
+		// final one either (the nightly close completing an order the EPOS cancelled, or whose
+		// delivery failed, must not turn it into completed at HubRise).
 		w.skip(ctx, item, "the HubRise order is already "+string(last))
 		return
 	}

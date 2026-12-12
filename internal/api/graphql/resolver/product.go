@@ -65,6 +65,8 @@ func (r *mutationResolver) CreateProduct(ctx context.Context, input model.Create
 		removeBg := input.RemoveBackground != nil && *input.RemoveBackground
 		if err := utils.UploadProductImage(ctx, input.Image.File, input.Image.Filename, prod.ID.String(), removeBg); err != nil {
 			logging.FromContext(ctx).Error("image upload failed", zap.String("product_id", prod.ID.String()), zap.Error(err))
+		} else {
+			r.markImageUpdated(ctx, prod)
 		}
 	}
 
@@ -174,6 +176,7 @@ func (r *mutationResolver) UpdateProduct(ctx context.Context, id uuid.UUID, inpu
 		} else {
 			// The image is part of what the HubRise catalog publisher writes (no-op without HubRise).
 			r.MenuChanged(ctx, productApplication.MenuProduct, id)
+			r.markImageUpdated(ctx, prod)
 		}
 	}
 

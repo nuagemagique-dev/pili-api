@@ -80,7 +80,7 @@ func TestHubriseHelpersAreNoOpsWithoutHubrise(t *testing.T) {
 
 	assert.NotPanics(t, func() {
 		r.OrderReady(ctx, id)
-		r.OrderStatusChanged(ctx, id, orderDomain.OrderStatusConfirmed, uuid.New())
+		r.OrderStatusChanged(ctx, id, orderDomain.OrderStatusPreparing, uuid.New())
 		r.AvailabilityChanged(ctx, id, false)
 		r.MenuChanged(ctx, productApplication.MenuProduct, id)
 	})
@@ -160,7 +160,7 @@ func TestHubriseHooksSetRoutesEachHookToItsOwner(t *testing.T) {
 	product := &productDomain.Product{}
 
 	require.NoError(t, set.OrderReady(ctx, id))
-	require.NoError(t, set.OrderStatusChanged(ctx, id, orderDomain.OrderStatusConfirmed, history))
+	require.NoError(t, set.OrderStatusChanged(ctx, id, orderDomain.OrderStatusPreparing, history))
 	require.NoError(t, set.AvailabilityChanged(ctx, id, false))
 	require.NoError(t, set.MenuChanged(ctx, productApplication.MenuProduct, id))
 	require.NoError(t, set.ProductGuard(ctx, product, product))
@@ -168,7 +168,7 @@ func TestHubriseHooksSetRoutesEachHookToItsOwner(t *testing.T) {
 	require.NoError(t, set.ChoiceGuard(ctx, &productDomain.ProductChoice{}, nil))
 
 	assert.Equal(t, []uuid.UUID{id}, order.ready)
-	assert.Equal(t, []orderDomain.OrderStatus{orderDomain.OrderStatusConfirmed}, order.statuses)
+	assert.Equal(t, []orderDomain.OrderStatus{orderDomain.OrderStatusPreparing}, order.statuses)
 	assert.Equal(t, []uuid.UUID{history}, order.history)
 	assert.Equal(t, map[uuid.UUID]bool{id: false}, inventory.avail)
 	assert.Equal(t, []menuEdit{{productApplication.MenuProduct, id}}, publish.menu)

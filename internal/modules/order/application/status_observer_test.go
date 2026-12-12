@@ -57,7 +57,7 @@ func captureServiceLogs(t *testing.T) *observer.ObservedLogs {
 }
 
 func TestStatusObserver(t *testing.T) {
-	confirmed, canceled := domain.OrderStatusConfirmed, domain.OrderStatusCanceled
+	preparing, canceled := domain.OrderStatusPreparing, domain.OrderStatusCanceled
 
 	t.Run("it is told once per transition, with the order, the new status and the history row", func(t *testing.T) {
 		repo := newHistRepo(domain.OrderStatusPending, nil)
@@ -65,13 +65,13 @@ func TestStatusObserver(t *testing.T) {
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil))
 		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &canceled, nil, nil))
 
 		require.Len(t, obs.seen(), 2)
 		first := obs.seen()[0]
 		assert.Equal(t, repo.order.ID, first.orderID)
-		assert.Equal(t, domain.OrderStatusConfirmed, first.status)
+		assert.Equal(t, domain.OrderStatusPreparing, first.status)
 		assert.NotEqual(t, uuid.Nil, first.historyID)
 		assert.Equal(t, domain.OrderStatusCanceled, obs.seen()[1].status)
 		assert.NotEqual(t, first.historyID, obs.seen()[1].historyID, "each transition has its own history row")
@@ -91,13 +91,13 @@ func TestStatusObserver(t *testing.T) {
 	})
 
 	t.Run("an update that leaves the status alone is not reported", func(t *testing.T) {
-		repo := newHistRepo(domain.OrderStatusConfirmed, nil)
+		repo := newHistRepo(domain.OrderStatusPreparing, nil)
 		svc := NewOrderService(repo, nil)
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 		eta := time.Now().Add(20 * time.Minute)
 
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil), "same status")
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil), "same status")
 		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, nil, &eta, nil), "ready time only")
 		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, nil, nil, nil), "nothing")
 
@@ -110,11 +110,11 @@ func TestStatusObserver(t *testing.T) {
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 
-		require.NoError(t, svc.UpdateOrder(utils.WithOrigin(t.Context(), utils.OriginHubrise), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(utils.WithOrigin(t.Context(), utils.OriginHubrise), repo.order.ID, &preparing, nil, nil))
 
 		assert.Empty(t, obs.seen())
-		assert.Equal(t, domain.OrderStatusConfirmed, repo.updatedOrder.OrderStatus, "the order itself still moved")
-		assert.Equal(t, []domain.OrderStatus{domain.OrderStatusConfirmed}, repo.history, "and was recorded")
+		assert.Equal(t, domain.OrderStatusPreparing, repo.updatedOrder.OrderStatus, "the order itself still moved")
+		assert.Equal(t, []domain.OrderStatus{domain.OrderStatusPreparing}, repo.history, "and was recorded")
 	})
 
 	t.Run("another origin is still reported, with the context it was called with", func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestStatusObserver(t *testing.T) {
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 
-		require.NoError(t, svc.UpdateOrder(utils.WithOrigin(t.Context(), utils.Origin("pos")), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(utils.WithOrigin(t.Context(), utils.Origin("pos")), repo.order.ID, &preparing, nil, nil))
 
 		require.Len(t, obs.seen(), 1)
 		assert.Equal(t, utils.Origin("pos"), obs.seen()[0].origin)
@@ -162,7 +162,7 @@ func TestStatusObserver(t *testing.T) {
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 
-		require.Error(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil))
+		require.Error(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil))
 
 		assert.Empty(t, obs.seen())
 	})
@@ -173,10 +173,10 @@ func TestStatusObserver(t *testing.T) {
 		svc := NewOrderService(repo, nil)
 		svc.SetStatusObserver(&recordingObserver{err: errors.New("outbox down")})
 
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil))
 
 		assert.Equal(t, 1, logs.FilterMessage("order status observer failed").Len())
-		assert.Equal(t, domain.OrderStatusConfirmed, repo.updatedOrder.OrderStatus)
+		assert.Equal(t, domain.OrderStatusPreparing, repo.updatedOrder.OrderStatus)
 	})
 
 	t.Run("an observer that panics never fails the update either", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestStatusObserver(t *testing.T) {
 		svc := NewOrderService(repo, nil)
 		svc.SetStatusObserver(&recordingObserver{boom: true})
 
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil))
 
 		assert.Equal(t, 1, logs.FilterMessage("order status observer panicked").Len())
 	})
@@ -197,17 +197,17 @@ func TestStatusObserver(t *testing.T) {
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)
 
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil))
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil))
 
 		require.Len(t, obs.seen(), 1)
 		assert.Equal(t, uuid.Nil, obs.seen()[0].historyID)
-		assert.Equal(t, domain.OrderStatusConfirmed, obs.seen()[0].status)
+		assert.Equal(t, domain.OrderStatusPreparing, obs.seen()[0].status)
 	})
 
 	t.Run("there is none by default, and it can be removed", func(t *testing.T) {
 		repo := newHistRepo(domain.OrderStatusPending, nil)
 		svc := NewOrderService(repo, nil)
-		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil), "no observer: nothing to call")
+		require.NoError(t, svc.UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil), "no observer: nothing to call")
 
 		obs := &recordingObserver{}
 		svc.SetStatusObserver(obs)

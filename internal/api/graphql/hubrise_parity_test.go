@@ -102,9 +102,9 @@ func TestTheHooksAreTheOnlyCouplingBetweenTheShopAndTheIntegration(t *testing.T)
 	order := env.placeOrder(t, c, "fr")
 	assert.Equal(t, []string{"OrderReady"}, spy.all(), "a cash order is ready as soon as it is placed")
 
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED"})
-	assert.Equal(t, []string{"OrderReady", "OrderStatusChanged:CONFIRMED"}, spy.all(), "once per real change")
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING"})
+	assert.Equal(t, []string{"OrderReady", "OrderStatusChanged:PREPARING"}, spy.all(), "once per real change")
 
 	_, err := env.Resolver.Mutation().UpdateProduct(admin, salmon, model.UpdateProductInput{Price: new("13.00")})
 	require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestTheHooksAreTheOnlyCouplingBetweenTheShopAndTheIntegration(t *testing.T)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
-		"OrderReady", "OrderStatusChanged:CONFIRMED",
+		"OrderReady", "OrderStatusChanged:PREPARING",
 		"ProductGuard", "ProductGuard", "AvailabilityChanged:sold out",
 		"ChoiceGroupGuard",
 		"ProfileChanged",
@@ -154,7 +154,7 @@ func TestAnInstalledButDisabledIntegrationDoesNothing(t *testing.T) {
 	// edits (a price, a sold-out toggle, an option), a profile edit.
 	c := env.newPushCustomer(t, "disabled", false)
 	order := env.placeOrder(t, c, "fr")
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 	online := env.placeOnlineOrder(t, env.newPushCustomer(t, "disabled-online", false))
 	r.payOnline(online)
 	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PICKED_UP"})

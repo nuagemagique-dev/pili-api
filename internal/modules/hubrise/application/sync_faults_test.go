@@ -343,7 +343,7 @@ func TestTheMappingOfRemoteStatuses(t *testing.T) {
 	}{
 		{pkghubrise.StatusNew, "PICKUP", ""},
 		{pkghubrise.StatusReceived, "PICKUP", ""},
-		{pkghubrise.StatusAccepted, "PICKUP", "CONFIRMED"},
+		{pkghubrise.StatusAccepted, "PICKUP", "PREPARING"},
 		{pkghubrise.StatusInPreparation, "DELIVERY", "PREPARING"},
 		{pkghubrise.StatusAwaitingCollection, "PICKUP", "AWAITING_PICK_UP"},
 		{pkghubrise.StatusAwaitingShipment, "PICKUP", "AWAITING_PICK_UP"},
@@ -455,7 +455,7 @@ func TestTheProcessorOnlyLogsAnEventItCannotClose(t *testing.T) {
 	b := s.withFaults(application.EventProcessorConfig{})
 	b.f.on("MarkDone")
 	b.processOnce()
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 }
 
 func TestTheProcessorLoopSurvivesAFailingClaimAndKeepsTicking(t *testing.T) {
@@ -504,16 +504,16 @@ func TestTheProcessorDrainsEveryFullBatchAndThenStops(t *testing.T) {
 func TestAnEventJustBeforeOurPatchIsReadAgain(t *testing.T) {
 	s := newSyncEnv(t)
 	id := s.pushed(orderSpec{})
-	s.setStatus(id, "CONFIRMED")
+	s.setStatus(id, "PREPARING")
 	s.drainAll() // PATCH at the current time
-	require.NoError(t, s.srv.SetOrderStatus(s.remote(id).ID, pkghubrise.StatusInPreparation))
+	require.NoError(t, s.srv.SetOrderStatus(s.remote(id).ID, pkghubrise.StatusAwaitingCollection))
 	s.srv.ClearRequests()
-	ev := s.updateEvent(s.remote(id).ID, pkghubrise.StatusInPreparation)
+	ev := s.updateEvent(s.remote(id).ID, pkghubrise.StatusAwaitingCollection)
 	ev.CreatedAt = s.clock.Now().Add(-2 * time.Second) // 2 s before our PATCH
 	s.rawEvent("ev-1", ev)
 	s.process()
 	assert.Len(t, s.gets(), 1)
-	assert.Equal(t, "PREPARING", s.localStatus(id), "what HubRise has now")
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id), "what HubRise has now")
 }
 
 // ---- the poller when the database fails, and with an API that sends what the mock never does ----

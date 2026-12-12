@@ -19,21 +19,21 @@ const (
 	// lastPreHubriseVersion is the newest migration that was on main before the HubRise work.
 	// Every HubRise migration has to be newer, so an environment that already applied an earlier
 	// HubRise task never meets a "missing" lower version.
-	lastPreHubriseVersion int64 = 20261028120000
+	lastPreHubriseVersion int64 = 20261127120000
 
-	m1Version int64 = 20261029120000
-	m2Version int64 = 20261029130000
-	m3Version int64 = 20261029140000
+	m1Version int64 = 20261212100000
+	m2Version int64 = 20261212110000
+	m3Version int64 = 20261212120000
 	// m4Version adds the source column to the translation tables.
-	m4Version int64 = 20261029150000
+	m4Version int64 = 20261212130000
 	// m5Version adds product_choices.is_available (inventory can sell an option out).
-	m5Version int64 = 20261029160000
+	m5Version int64 = 20261212140000
 	// m6Version adds orders.channel, the one change to an existing table.
-	m6Version int64 = 20261029170000
+	m6Version int64 = 20261212150000
 	// m7Version creates hubrise_customers, the link to the customer list.
-	m7Version int64 = 20261029180000
+	m7Version int64 = 20261212160000
 	// m8Version adds the dashboard-owned menu: publish columns, the publisher row, the published items.
-	m8Version int64 = 20261029190000
+	m8Version int64 = 20261212170000
 )
 
 var hubriseTables = []string{
@@ -117,6 +117,18 @@ func tableCounts(t *testing.T, td *testhelpers.TestDatabase) map[string]int {
 	return counts
 }
 
+// assertRowsKept checks that every table counted before still has its rows after. Tables that
+// a migration applied in between creates are not compared: they did not
+// exist before.
+func assertRowsKept(t *testing.T, before, after map[string]int, msg string) {
+	t.Helper()
+	kept := make(map[string]int, len(before))
+	for table := range before {
+		kept[table] = after[table]
+	}
+	assert.Equal(t, before, kept, msg)
+}
+
 func TestHubriseMigrationsLeaveExistingDataAlone(t *testing.T) {
 	td := testhelpers.SetupTestDatabase(t)
 	ctx := t.Context()
@@ -129,7 +141,7 @@ func TestHubriseMigrationsLeaveExistingDataAlone(t *testing.T) {
 	var orderID string
 	require.NoError(t, td.DB.GetContext(ctx, &orderID, `
 		INSERT INTO orders (user_id, order_status, order_type, is_online_payment, total_price, language)
-		VALUES ($1, 'CONFIRMED', 'PICKUP', true, 25.5, 'fr') RETURNING id`, fx.RegularUser.ID))
+		VALUES ($1, 'PREPARING', 'PICKUP', true, 25.5, 'fr') RETURNING id`, fx.RegularUser.ID))
 	_, err = td.DB.ExecContext(ctx, `INSERT INTO order_product (order_id, product_id, unit_price, quantity, total_price, vat_rate_applied)
 		VALUES ($1, $2, 12.75, 2, 25.5, 0.06)`, orderID, fx.SalmonSushi.ID)
 	require.NoError(t, err)
@@ -142,10 +154,10 @@ func TestHubriseMigrationsLeaveExistingDataAlone(t *testing.T) {
 	_, err = p.Up(ctx)
 	require.NoError(t, err)
 
-	assert.Equal(t, before, tableCounts(t, td), "existing tables keep every row")
+	assertRowsKept(t, before, tableCounts(t, td), "existing tables keep every row")
 	var status string
 	require.NoError(t, td.DB.GetContext(ctx, &status, `SELECT order_status FROM orders WHERE id = $1`, orderID))
-	assert.Equal(t, "CONFIRMED", status)
+	assert.Equal(t, "PREPARING", status, "the HubRise migrations leave the order status alone")
 
 	for _, table := range startsEmpty() {
 		var n int
@@ -256,7 +268,7 @@ func TestOrdersChannelMigrationUpDownAndExistingRows(t *testing.T) {
 	var id string
 	require.NoError(t, td.DB.GetContext(ctx, &id, `
 		INSERT INTO orders (user_id, order_status, order_type, is_online_payment, total_price, language)
-		VALUES ($1, 'CONFIRMED', 'PICKUP', false, 10, 'fr') RETURNING id`, fx.RegularUser.ID))
+		VALUES ($1, 'PREPARING', 'PICKUP', false, 10, 'fr') RETURNING id`, fx.RegularUser.ID))
 	_, err = p.Up(ctx)
 	require.NoError(t, err)
 	var channel *string
@@ -419,7 +431,7 @@ func TestTranslationSourceColumnBackfillsByDefault(t *testing.T) {
 
 	_, err = p.Up(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, before, tableCounts(t, td), "no row is lost")
+	assertRowsKept(t, before, tableCounts(t, td), "no row is lost")
 
 	for _, table := range translationTables {
 		require.True(t, columnExists(t, td, table, "source"), table)

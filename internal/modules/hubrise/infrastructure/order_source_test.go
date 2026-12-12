@@ -73,7 +73,7 @@ func TestSourceSnapshotReadsTheWholeOrder(t *testing.T) {
 		INSERT INTO orders (user_id, order_status, order_type, is_online_payment, channel, total_price, language,
 			order_note, coupon_code, cash_payment_amount, delivery_fee, transaction_fee, takeaway_discount, coupon_discount,
 			order_extra, street_name, house_number, box_number, postcode, municipality_name, address_lat, address_lng, address_extra)
-		VALUES ($1, 'CONFIRMED', 'DELIVERY', false, 'app', 25.00, 'fr', 'ring twice', 'WELCOME', 30, 2.5, 0.3, 1, 0.5,
+		VALUES ($1, 'PREPARING', 'DELIVERY', false, 'app', 25.00, 'fr', 'ring twice', 'WELCOME', 30, 2.5, 0.3, 1, 0.5,
 			'[{"name":"Chopsticks","options":["2"]}]'::jsonb, 'Rue du Test', '12', '3', '4000', 'Liège', 50.6326, 5.5797, 'Second floor')
 		RETURNING id`, e.fx.RegularUser.ID))
 	var lineID uuid.UUID
@@ -94,7 +94,7 @@ func TestSourceSnapshotReadsTheWholeOrder(t *testing.T) {
 	snap, err := src.Snapshot(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, id, snap.OrderID)
-	assert.Equal(t, "CONFIRMED", snap.Status)
+	assert.Equal(t, "PREPARING", snap.Status)
 	assert.Equal(t, domain.TypeDelivery, snap.Type)
 	assert.Equal(t, "app", snap.Channel)
 	assert.Equal(t, "ring twice", snap.Note)
@@ -191,21 +191,21 @@ func TestSourceOpenUnpushed(t *testing.T) {
 func TestSourceStatusMismatches(t *testing.T) {
 	e := newEnv(t)
 	src := infrastructure.NewOrderSource(e.db)
-	pairs := []domain.StatusPair{{Local: "CONFIRMED", Remote: "accepted"}, {Local: "PREPARING", Remote: "in_preparation"}}
+	pairs := []domain.StatusPair{{Local: "PREPARING", Remote: "accepted"}, {Local: "AWAITING_PICK_UP", Remote: "awaiting_collection"}}
 
-	behind := e.sourceOrder(t, sourceOrder{status: "CONFIRMED"})
+	behind := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
 	e.sentLink(t, behind, "new", time.Minute)
-	inSync := e.sourceOrder(t, sourceOrder{status: "CONFIRMED"})
+	inSync := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
 	e.sentLink(t, inSync, "accepted", time.Minute)
 	finalRemote := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
 	e.sentLink(t, finalRemote, "cancelled", time.Minute)
-	queued := e.sourceOrder(t, sourceOrder{status: "CONFIRMED"})
+	queued := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
 	e.sentLink(t, queued, "new", time.Minute)
 	_, err := e.db.ExecContext(t.Context(), `INSERT INTO hubrise_outbox (kind, order_id, payload) VALUES ('order_status', $1, '{}')`, queued)
 	require.NoError(t, err)
 	unmapped := e.sourceOrder(t, sourceOrder{status: "PENDING"})
 	e.sentLink(t, unmapped, "new", time.Minute)
-	neverRead := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
+	neverRead := e.sourceOrder(t, sourceOrder{status: "AWAITING_PICK_UP"})
 	e.sentLink(t, neverRead, "", time.Minute)
 	_, err = e.db.ExecContext(t.Context(), `UPDATE hubrise_orders SET last_remote_status = NULL WHERE order_id = $1`, neverRead)
 	require.NoError(t, err)
@@ -219,7 +219,7 @@ func TestSourceStatusMismatches(t *testing.T) {
 	assert.ElementsMatch(t, []uuid.UUID{behind, neverRead}, orders)
 	for _, l := range got {
 		if l.OrderID == behind {
-			assert.Equal(t, "CONFIRMED", l.LocalStatus)
+			assert.Equal(t, "PREPARING", l.LocalStatus)
 			assert.Equal(t, "new", l.LastRemoteStatus)
 			assert.Equal(t, "12.5", l.LocalTotal.String())
 			assert.NotEmpty(t, l.HubriseOrderID)
@@ -229,6 +229,28 @@ func TestSourceStatusMismatches(t *testing.T) {
 	got, err = src.StatusMismatches(t.Context(), pairs, 1)
 	require.NoError(t, err)
 	assert.Len(t, got, 1)
+}
+
+func TestStatusMismatchesTreatsInPreparationAsInStepWithPreparing(t *testing.T) {
+	// PREPARING is pushed as accepted, but an EPOS that reports in_preparation is at the same step:
+	// the reconciler must not PATCH accepted back over it. new and received are still behind.
+	e := newEnv(t)
+	src := infrastructure.NewOrderSource(e.db)
+	pairs := []domain.StatusPair{{Local: "PREPARING", Remote: "accepted"}}
+	inPreparation := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
+	e.sentLink(t, inPreparation, "in_preparation", time.Minute)
+	stillNew := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
+	e.sentLink(t, stillNew, "new", time.Minute)
+	received := e.sourceOrder(t, sourceOrder{status: "PREPARING"})
+	e.sentLink(t, received, "received", time.Minute)
+
+	got, err := src.StatusMismatches(t.Context(), pairs, 10)
+	require.NoError(t, err)
+	var orders []uuid.UUID
+	for _, l := range got {
+		orders = append(orders, l.OrderID)
+	}
+	assert.ElementsMatch(t, []uuid.UUID{stillNew, received}, orders)
 }
 
 func TestSourceRefreshCandidatesOldestReadFirst(t *testing.T) {

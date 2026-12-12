@@ -65,15 +65,15 @@ func (s *syncEnv) attention(id uuid.UUID) string {
 
 // ---- the main path ----
 
-func TestARemoteAcceptanceConfirmsTheOrder(t *testing.T) {
+func TestARemoteAcceptanceStartsThePreparation(t *testing.T) {
 	s := newSyncEnv(t)
 	id := s.pushed(orderSpec{})
 
 	s.epos(id, pkghubrise.StatusAccepted)
 
 	require.Len(t, s.tr.all(), 1)
-	assert.Equal(t, transition{id, application.OrderChange{Status: domain.LocalConfirmed}}, s.tr.all()[0])
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, transition{id, application.OrderChange{Status: domain.LocalPreparing}}, s.tr.all()[0])
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 	link := s.link(id)
 	assert.Equal(t, "accepted", *link.LastRemoteStatus)
 	require.NotNil(t, link.LastRemoteEventAt, "set from the remote event, never from our clock")
@@ -83,12 +83,35 @@ func TestARemoteAcceptanceConfirmsTheOrder(t *testing.T) {
 	assert.Equal(t, 0, s.count(`SELECT count(*) FROM hubrise_outbox WHERE order_id = $1 AND kind = 'order_status'`, id))
 }
 
+func TestARemotePreparationOnAPreparingOrderChangesNothing(t *testing.T) {
+	// accepted already moved the order to PREPARING: in_preparation is the same local step, so it
+	// is recorded as the remote status and nothing else happens on either side.
+	s := newSyncEnv(t)
+	id := s.pushed(orderSpec{})
+	s.epos(id, pkghubrise.StatusAccepted)
+	require.Equal(t, "PREPARING", s.localStatus(id))
+	s.srv.ClearRequests()
+
+	s.epos(id, pkghubrise.StatusInPreparation)
+
+	assert.Len(t, s.tr.all(), 1, "only the acceptance moved the order")
+	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "in_preparation", *s.link(id).LastRemoteStatus)
+	assert.Equal(t, map[string]int{"done": 2}, s.eventStates())
+
+	require.NoError(t, s.push.Reconciler.RunOnce(t.Context()))
+	s.drainAll()
+	assert.Empty(t, s.patches(), "no echo back to HubRise, not even from the reconciler")
+	assert.Equal(t, 0, s.count(`SELECT count(*) FROM hubrise_outbox WHERE order_id = $1 AND kind = 'order_status'`, id))
+	assert.Equal(t, pkghubrise.StatusInPreparation, s.remote(id).Status)
+}
+
 func TestTheWholeLifeOfAPickupOrderFollowsHubRise(t *testing.T) {
 	s := newSyncEnv(t)
 	id := s.pushed(orderSpec{})
 	want := map[pkghubrise.OrderStatus]string{
 		pkghubrise.StatusReceived:           "PENDING",
-		pkghubrise.StatusAccepted:           "CONFIRMED",
+		pkghubrise.StatusAccepted:           "PREPARING",
 		pkghubrise.StatusInPreparation:      "PREPARING",
 		pkghubrise.StatusAwaitingCollection: "AWAITING_PICK_UP",
 		pkghubrise.StatusAwaitingShipment:   "AWAITING_PICK_UP",
@@ -102,7 +125,7 @@ func TestTheWholeLifeOfAPickupOrderFollowsHubRise(t *testing.T) {
 		assert.Equal(t, want[status], s.localStatus(id), string(status))
 		assert.Equal(t, string(status), *s.link(id).LastRemoteStatus)
 	}
-	assert.Len(t, s.tr.all(), 4, "received changes nothing")
+	assert.Len(t, s.tr.all(), 3, "received changes nothing, in_preparation finds the order already PREPARING")
 	assert.Empty(t, s.gets())
 	assert.Equal(t, map[string]int{"done": 5}, s.eventStates())
 }
@@ -152,7 +175,7 @@ func TestARemoteConfirmedTimeUpdatesTheEstimatedReadyTime(t *testing.T) {
 	patch(pkghubrise.OrderPatch{Status: pkghubrise.StatusAccepted, ConfirmedTime: &ready})
 	calls := s.tr.all()
 	require.Len(t, calls, 1)
-	assert.Equal(t, domain.LocalConfirmed, calls[0].change.Status)
+	assert.Equal(t, domain.LocalPreparing, calls[0].change.Status)
 	require.NotNil(t, calls[0].change.EstimatedReadyTime)
 	assert.True(t, ready.Equal(*calls[0].change.EstimatedReadyTime))
 
@@ -199,10 +222,10 @@ func TestALocalReadyTimeEditSurvivesLaterRemoteEvents(t *testing.T) {
 	s.exec(`UPDATE orders SET estimated_ready_time = $2 WHERE id = $1`, id, edited)
 
 	// The EPOS moves on without touching the time: the local edit is not reset.
-	patch(pkghubrise.OrderPatch{Status: pkghubrise.StatusInPreparation})
+	patch(pkghubrise.OrderPatch{Status: pkghubrise.StatusAwaitingCollection})
 	calls := s.tr.all()
 	require.Len(t, calls, 2)
-	assert.Equal(t, domain.LocalPreparing, calls[1].change.Status)
+	assert.Equal(t, domain.LocalAwaitingPickUp, calls[1].change.Status)
 	assert.Nil(t, calls[1].change.EstimatedReadyTime, "the confirmed time did not change at HubRise")
 
 	// A new confirmed time at HubRise does win.
@@ -219,8 +242,8 @@ func TestARemoteStatusWaitsForALocalStatusThatIsStillQueued(t *testing.T) {
 	id := s.pushed(orderSpec{})
 	remoteID := s.remote(id).ID
 
-	// The shop prepares the order but the PATCH has not left yet (queued, or backing off).
-	s.setStatus(id, "PREPARING")
+	// The shop marks the order ready but the PATCH has not left yet (queued, or backing off).
+	s.setStatus(id, "AWAITING_PICK_UP")
 	require.NotEmpty(t, s.outboxRows(id, domain.OutboxOrderStatus))
 
 	// A late HubRise event still carries the older status.
@@ -230,7 +253,7 @@ func TestARemoteStatusWaitsForALocalStatusThatIsStillQueued(t *testing.T) {
 	s.deliver()
 	s.process()
 	assert.Empty(t, s.tr.all(), "the local order is not moved back")
-	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
 	assert.Equal(t, map[string]int{"pending": 1}, s.eventStates(), "the event waits")
 	assert.NotEqual(t, "accepted", *s.link(id).LastRemoteStatus, "and nothing is recorded from it")
 
@@ -242,10 +265,10 @@ func TestARemoteStatusWaitsForALocalStatusThatIsStillQueued(t *testing.T) {
 	s.drainAll()
 	s.clock.Advance(time.Minute)
 	s.process()
-	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
 	assert.Empty(t, s.tr.all())
 	assert.Equal(t, map[string]int{"done": 1}, s.eventStates())
-	assert.Equal(t, "in_preparation", *s.link(id).LastRemoteStatus)
+	assert.Equal(t, "awaiting_collection", *s.link(id).LastRemoteStatus)
 }
 
 // ---- cancellations ----
@@ -403,7 +426,7 @@ func TestAFinishedOrderIsNeverMovedBack(t *testing.T) {
 func TestAnEqualStatusChangesNothing(t *testing.T) {
 	s := newSyncEnv(t)
 	id := s.pushed(orderSpec{})
-	s.exec(`UPDATE orders SET order_status = 'CONFIRMED' WHERE id = $1`, id)
+	s.exec(`UPDATE orders SET order_status = 'PREPARING' WHERE id = $1`, id)
 	s.epos(id, pkghubrise.StatusAccepted)
 	assert.Empty(t, s.tr.all())
 	assert.Empty(t, s.attention(id))
@@ -564,7 +587,7 @@ func TestAnEventForAnOrderWhosePushAnswerWasLostWaitsForThePush(t *testing.T) {
 		assert.Len(t, s.posts(), 0, "no second POST")
 		s.clock.Advance(time.Minute)
 		s.process()
-		assert.Equal(t, "CONFIRMED", s.localStatus(id))
+		assert.Equal(t, "PREPARING", s.localStatus(id))
 		assert.Equal(t, map[string]int{"done": 1}, s.eventStates())
 	})
 
@@ -579,7 +602,7 @@ func TestAnEventForAnOrderWhosePushAnswerWasLostWaitsForThePush(t *testing.T) {
 		require.NotNil(t, link.HubriseOrderID)
 		assert.Equal(t, remoteID, *link.HubriseOrderID, "backfilled")
 		assert.Equal(t, domain.PushSent, link.PushState)
-		assert.Equal(t, "CONFIRMED", s.localStatus(id))
+		assert.Equal(t, "PREPARING", s.localStatus(id))
 		assert.Equal(t, 0, s.count(`SELECT count(*) FROM hubrise_foreign_orders`))
 
 		// The create that was still queued finds the order adopted and only closes its row.
@@ -601,7 +624,7 @@ func TestAnOldEventAfterANewerOneIsDropped(t *testing.T) {
 	s.clock.Advance(time.Minute)
 	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusAccepted))
 	s.clock.Advance(30 * time.Second)
-	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusInPreparation))
+	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusAwaitingCollection))
 	older, newer := s.queued()[0], s.queued()[1]
 
 	// HubRise retried the first one: the newer event arrives first.
@@ -610,7 +633,7 @@ func TestAnOldEventAfterANewerOneIsDropped(t *testing.T) {
 	assert.Equal(t, http.StatusOK, s.post(older))
 	s.process()
 
-	assert.Equal(t, "PREPARING", s.localStatus(id), "the stale event did not move the order back")
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id), "the stale event did not move the order back")
 	assert.Len(t, s.tr.all(), 1)
 	assert.Empty(t, s.gets(), "clearly older: dropped without a read")
 	assert.Equal(t, map[string]int{"done": 1, "ignored": 1}, s.eventStates())
@@ -624,49 +647,49 @@ func TestAnEventThatIsNotClearlyNewerIsReadAgain(t *testing.T) {
 
 	// Two changes in the same second: HubRise timestamps have a second of precision.
 	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusAccepted))
-	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusInPreparation))
+	require.NoError(t, s.srv.SetOrderStatus(remoteID, pkghubrise.StatusAwaitingCollection))
 	first, second := s.queued()[0], s.queued()[1]
 	require.True(t, first.CreatedAt.Equal(second.CreatedAt))
 
 	assert.Equal(t, http.StatusOK, s.post(second))
 	s.process()
 	assert.Empty(t, s.gets(), "the first one is trusted")
-	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
 
 	assert.Equal(t, http.StatusOK, s.post(first))
 	s.process()
 	assert.Len(t, s.gets(), 1, "the same instant as what we know: the order is read again")
-	assert.Equal(t, "PREPARING", s.localStatus(id), "and what HubRise has now wins, not the stale payload")
-	assert.Equal(t, "in_preparation", *s.link(id).LastRemoteStatus)
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id), "and what HubRise has now wins, not the stale payload")
+	assert.Equal(t, "awaiting_collection", *s.link(id).LastRemoteStatus)
 }
 
 func TestAnEventNextToOurOwnPatchIsReadAgain(t *testing.T) {
 	s := newSyncEnv(t)
 	id := s.pushed(orderSpec{})
 
-	// The shop confirms; the PATCH goes out and is stamped.
-	s.setStatus(id, "CONFIRMED")
+	// The shop accepts the order (PREPARING); the PATCH goes out and is stamped.
+	s.setStatus(id, "PREPARING")
 	s.drainAll()
 	require.NotNil(t, s.link(id).LastLocalPatchAt)
 	assert.Equal(t, "accepted", *s.link(id).LastRemoteStatus)
 	s.srv.ClearRequests()
 
-	// Two seconds later the EPOS prepares the order: too close to our PATCH to trust the payload.
+	// Two seconds later the EPOS marks it ready: too close to our PATCH to trust the payload.
 	s.clock.Advance(2 * time.Second)
-	s.eposQuiet(id, pkghubrise.StatusInPreparation)
+	s.eposQuiet(id, pkghubrise.StatusAwaitingCollection)
 	s.deliver()
 	s.process()
 	assert.Len(t, s.gets(), 1, "read again")
-	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
 
 	// Far from any PATCH of ours the payload is trusted.
 	s.srv.ClearRequests()
 	s.clock.Advance(time.Minute)
-	s.eposQuiet(id, pkghubrise.StatusAwaitingCollection)
+	s.eposQuiet(id, pkghubrise.StatusCompleted)
 	s.deliver()
 	s.process()
 	assert.Empty(t, s.gets())
-	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
+	assert.Equal(t, "PICKED_UP", s.localStatus(id))
 }
 
 func TestAnEventWithoutStateIsReadAgain(t *testing.T) {
@@ -680,7 +703,7 @@ func TestAnEventWithoutStateIsReadAgain(t *testing.T) {
 	assert.Equal(t, http.StatusOK, s.post(ev))
 	s.process()
 	assert.Len(t, s.gets(), 1)
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 	require.NotNil(t, s.link(id).LastRemoteEventAt)
 }
 
@@ -694,7 +717,7 @@ func TestAnEventWithAnUnknownStatusIsReadAgain(t *testing.T) {
 	assert.Equal(t, http.StatusOK, s.post(ev))
 	s.process()
 	assert.Len(t, s.gets(), 1)
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 }
 
 func TestARedeliveredEventIsAppliedOnce(t *testing.T) {
@@ -723,7 +746,7 @@ func TestEventsBeyondTheReadBudgetAreDeferred(t *testing.T) {
 	s.clock.Advance(time.Minute)
 	s.eposQuiet(id, pkghubrise.StatusAccepted)
 	s.clock.Advance(10 * time.Second)
-	s.eposQuiet(id, pkghubrise.StatusInPreparation)
+	s.eposQuiet(id, pkghubrise.StatusAwaitingCollection)
 	for _, ev := range s.queued() { // both without state: each needs a read
 		ev.NewState = nil
 		assert.Equal(t, http.StatusOK, s.post(ev))
@@ -736,7 +759,7 @@ func TestEventsBeyondTheReadBudgetAreDeferred(t *testing.T) {
 	s.clock.Advance(time.Minute)
 	s.process()
 	assert.Equal(t, map[string]int{"done": 2}, s.eventStates())
-	assert.Equal(t, "PREPARING", s.localStatus(id))
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
 }
 
 func TestAnOrderBeingUpdatedElsewhereIsRetriedSoon(t *testing.T) {
@@ -755,7 +778,7 @@ func TestAnOrderBeingUpdatedElsewhereIsRetriedSoon(t *testing.T) {
 
 	s.clock.Advance(2 * time.Minute) // the other replica's lease ran out
 	s.process()
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 	holder := s.count(`SELECT count(*) FROM hubrise_job_leases WHERE name = $1`, "order-status:"+id.String())
 	assert.Equal(t, 0, holder, "the lease is released")
 }
@@ -796,7 +819,7 @@ func TestATransientReadFailureIsRetried(t *testing.T) {
 	s.clock.Advance(time.Minute)
 	s.process()
 	assert.Equal(t, map[string]int{"done": 1}, s.eventStates())
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 }
 
 func TestABrokenClientIsRetried(t *testing.T) {
@@ -888,7 +911,7 @@ func TestAnEventForTheOrderIdOfItsStateIsRecognised(t *testing.T) {
 		hubrisetest.LocationID, s.clock.Now().Format(time.RFC3339), remote.ID)
 	s.exec(`INSERT INTO hubrise_events (id, resource_type, event_type, payload, received_at) VALUES ('e-1', 'order', 'update', $1::jsonb, $2)`, payload, s.clock.Now())
 	s.process()
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 }
 
 // ---- the reconciler uses the same rules ----
@@ -950,16 +973,16 @@ func TestAnEventOlderThanOurLatestPatchIsReadAgainHoweverLongThePatchWaited(t *t
 	// The shop moves the order on, but its PATCH only goes out half a minute later, long after the
 	// window around the event.
 	s.clock.Advance(30 * time.Second)
-	s.setStatus(id, "PREPARING")
+	s.setStatus(id, "AWAITING_PICK_UP")
 	s.drainAll()
 	require.NotNil(t, s.link(id).LastLocalPatchAt)
-	assert.Equal(t, "in_preparation", *s.link(id).LastRemoteStatus)
+	assert.Equal(t, "awaiting_collection", *s.link(id).LastRemoteStatus)
 	s.srv.ClearRequests()
 
 	// The event of the acceptance is delivered late: its payload must not move the order back.
 	assert.Equal(t, http.StatusOK, s.post(stale))
 	s.process()
 	assert.Len(t, s.gets(), 1, "read again")
-	assert.Equal(t, "PREPARING", s.localStatus(id))
-	assert.Equal(t, "in_preparation", *s.link(id).LastRemoteStatus)
+	assert.Equal(t, "AWAITING_PICK_UP", s.localStatus(id))
+	assert.Equal(t, "awaiting_collection", *s.link(id).LastRemoteStatus)
 }

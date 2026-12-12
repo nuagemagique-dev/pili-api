@@ -426,19 +426,20 @@ func TestHubriseRolloutFromConnectionToPauseAndResume(t *testing.T) {
 		assert.Empty(t, r.attention(order.ID), "nothing for staff to look at")
 		assert.Equal(t, 1, r.remoteRequests(http.MethodPost, "/v1/location/orders"))
 
-		// The EPOS accepts: the order is confirmed, with the mail and the push of a dashboard change.
+		// The EPOS accepts: the order is confirmed (PREPARING), with the mail and the push of a
+		// dashboard change.
 		r.epos(remote.ID, pkghubrise.StatusAccepted)
-		r.waitStatus(id, "CONFIRMED")
+		r.waitStatus(id, "PREPARING")
 		env.Mail.WaitSubject(t, c.email, "Order confirmed")
 		require.Eventually(t, func() bool { return len(alertsFor(env.APNs, c.ios, order.ID)) == 1 }, 20*time.Second, 20*time.Millisecond)
-		assert.Equal(t, []string{"PENDING", "CONFIRMED"}, env.historyOf(t, id))
+		assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, id))
 		assert.Zero(t, r.remoteRequests(http.MethodPatch, "/v1/location/orders"), "no echo to the system it came from")
 
 		// Staff move it on in the dashboard: the EPOS hears about it.
-		env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING"})
+		env.mustUpdateOrder(t, order.ID, map[string]any{"status": "AWAITING_PICK_UP"})
 		require.Eventually(t, func() bool {
 			got, _ := srv.Order(remote.ID)
-			return got.Status == pkghubrise.StatusInPreparation
+			return got.Status == pkghubrise.StatusAwaitingCollection
 		}, 20*time.Second, 20*time.Millisecond)
 	})
 

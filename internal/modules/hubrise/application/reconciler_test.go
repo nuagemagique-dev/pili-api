@@ -85,8 +85,8 @@ func TestReconcilerQueuesAMissingStatusChange(t *testing.T) {
 
 	require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 	e.drainAll()
-	assert.Equal(t, pkghubrise.StatusInPreparation, e.remote(id).Status)
-	assert.Equal(t, "in_preparation", *e.link(id).LastRemoteStatus)
+	assert.Equal(t, pkghubrise.StatusAccepted, e.remote(id).Status)
+	assert.Equal(t, "accepted", *e.link(id).LastRemoteStatus)
 
 	e.srv.ClearRequests()
 	require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
@@ -100,14 +100,14 @@ func TestReconcilerLeavesStatusMismatchesItMustNotTouch(t *testing.T) {
 
 	t.Run("a status already queued", func(t *testing.T) {
 		id := e.sentOrder(orderSpec{})
-		e.setStatus(id, "CONFIRMED") // queued, not sent
+		e.setStatus(id, "PREPARING") // queued, not sent
 		before := len(e.outboxRows(id, domain.OutboxOrderStatus))
 		require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 		assert.Len(t, e.outboxRows(id, domain.OutboxOrderStatus), before)
 	})
 	t.Run("a parked status waits for a human", func(t *testing.T) {
 		id := e.sentOrder(orderSpec{})
-		e.setStatus(id, "CONFIRMED")
+		e.setStatus(id, "PREPARING")
 		e.exec(`UPDATE hubrise_outbox SET state = 'parked' WHERE order_id = $1`, id)
 		require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 		assert.Len(t, e.outboxRows(id, domain.OutboxOrderStatus), 1)
@@ -283,7 +283,7 @@ func TestReconcilerReadsAreBackgroundCalls(t *testing.T) {
 	assert.Empty(t, e.srv.RequestsTo(http.MethodGet, "/v1/location/orders/"), "and never sent")
 
 	// A critical call still goes through.
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	e.drainAll()
 	assert.Equal(t, pkghubrise.StatusAccepted, e.remote(id).Status)
 }

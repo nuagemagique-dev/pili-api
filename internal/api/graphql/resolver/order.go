@@ -703,7 +703,7 @@ func (r *queryResolver) OrderHistory(ctx context.Context, input *model.OrderHist
 		filter.Search = input.Search
 
 		if input.Status != nil {
-			s := orderDomain.OrderStatus(*input.Status)
+			s := orderDomain.OrderStatus(*input.Status).Normalize()
 			filter.Status = &s
 		}
 		if input.OrderType != nil {

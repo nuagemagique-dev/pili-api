@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/shopspring/decimal"
+	"time"
+
 	"go.uber.org/zap"
 	"tsb-service/internal/modules/product/domain"
 	"tsb-service/pkg/logging"
@@ -51,6 +53,8 @@ type ProductService interface {
 	GetCategory(ctx context.Context, id uuid.UUID) (*domain.Category, error)
 	GetCategoryBySlug(ctx context.Context, slug string) (*domain.Category, error)
 	UpdateProduct(ctx context.Context, product *domain.Product) error
+	// MarkProductImageUpdated records that the product's image was just stored and returns the time.
+	MarkProductImageUpdated(ctx context.Context, id uuid.UUID) (time.Time, error)
 
 	BatchGetCategoriesByProductIDs(ctx context.Context, productIDs []string) (map[string][]*domain.Category, error)
 	BatchGetProductsByCategory(ctx context.Context, categoryIDs []string) (map[string][]*domain.Product, error)
@@ -158,6 +162,10 @@ func (s *productService) UpdateProduct(ctx context.Context, product *domain.Prod
 	}
 	s.menuChanged(ctx, MenuProduct, product.ID)
 	return nil
+}
+
+func (s *productService) MarkProductImageUpdated(ctx context.Context, id uuid.UUID) (time.Time, error) {
+	return s.repo.MarkImageUpdated(ctx, id)
 }
 
 // GetProduct retrieves a product by its unique identifier.

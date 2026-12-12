@@ -98,18 +98,18 @@ func TestHubriseTwoReplicasOnOneDatabaseAndOneHubRise(t *testing.T) {
 		}
 	}
 	require.Eventually(t, func() bool {
-		return countRows(t, env.TestContext, `SELECT count(*) FROM orders WHERE order_status = 'CONFIRMED'`) == orders
+		return countRows(t, env.TestContext, `SELECT count(*) FROM orders WHERE order_status = 'PREPARING'`) == orders
 	}, 20*time.Second, 20*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	assert.Equal(t, orders, countRows(t, env.TestContext, `SELECT count(*) FROM hubrise_events`), "one stored event per HubRise event")
 	for _, id := range ids {
-		assert.Equal(t, []string{"PENDING", "CONFIRMED"}, env.historyOf(t, uuid.MustParse(id)), "one transition per event")
+		assert.Equal(t, []string{"PENDING", "PREPARING"}, env.historyOf(t, uuid.MustParse(id)), "one transition per event")
 	}
 	assert.Empty(t, srv.RequestsTo(http.MethodPatch, "/v1/location/orders"), "nothing is echoed back")
 
 	// A dashboard change on either replica is one PATCH, however many replicas observe it.
 	for i, tc := range replicas {
-		resp := gqlAs(t, tc, adminToken(t, tc), "fr", updateOrderMutation, map[string]any{"id": ids[i], "input": map[string]any{"status": "PREPARING"}})
+		resp := gqlAs(t, tc, adminToken(t, tc), "fr", updateOrderMutation, map[string]any{"id": ids[i], "input": map[string]any{"status": "AWAITING_PICK_UP"}})
 		require.Empty(t, resp.Errors, "%+v", resp.Errors)
 	}
 	require.Eventually(t, func() bool { return len(srv.RequestsTo(http.MethodPatch, "/v1/location/orders")) == 2 }, 20*time.Second, 20*time.Millisecond)

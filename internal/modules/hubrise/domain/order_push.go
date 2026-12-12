@@ -42,7 +42,6 @@ const (
 // order module, so it names the values it relies on here.
 const (
 	LocalPending        = "PENDING"
-	LocalConfirmed      = "CONFIRMED"
 	LocalPreparing      = "PREPARING"
 	LocalAwaitingPickUp = "AWAITING_PICK_UP"
 	LocalPickedUp       = "PICKED_UP"

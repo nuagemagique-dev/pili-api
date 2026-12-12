@@ -116,7 +116,7 @@ func insertOrder(t *testing.T, tc *TestContext, user uuid.UUID) uuid.UUID {
 	var id uuid.UUID
 	require.NoError(t, tc.DB.DB.GetContext(t.Context(), &id, `
 		INSERT INTO orders (user_id, order_status, order_type, is_online_payment, total_price, language)
-		VALUES ($1, 'CONFIRMED', 'PICKUP', false, 10, 'fr') RETURNING id`, user))
+		VALUES ($1, 'PREPARING', 'PICKUP', false, 10, 'fr') RETURNING id`, user))
 	return id
 }
 

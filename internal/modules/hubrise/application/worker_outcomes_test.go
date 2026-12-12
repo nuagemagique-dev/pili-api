@@ -109,7 +109,7 @@ func TestInvalidOrdersAreParkedAndAManualRetryResumes(t *testing.T) {
 	e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
 	id := e.order(orderSpec{})
 	e.ready(id)
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPost, Path: e.ordersPath(), Status: 422, Times: 1})
 
 	e.drainAll()
@@ -125,7 +125,7 @@ func TestInvalidOrdersAreParkedAndAManualRetryResumes(t *testing.T) {
 		assert.Equal(t, domain.OutboxSkipped, r.State, "no PATCH for an order HubRise never received")
 	}
 	assert.Empty(t, e.srv.Orders())
-	e.setStatus(id, "PREPARING")
+	e.setStatus(id, "AWAITING_PICK_UP")
 	assert.Empty(t, e.outboxRows(id, domain.OutboxOrderStatus)[1:], "a parked order queues no more status rows")
 
 	n, err := e.mod.Outbox.RetryParked(t.Context(), create.ID, e.clock.Now())
@@ -133,7 +133,7 @@ func TestInvalidOrdersAreParkedAndAManualRetryResumes(t *testing.T) {
 	assert.EqualValues(t, 1, n)
 	e.drainAll()
 	require.Len(t, e.srv.Orders(), 1)
-	assert.Equal(t, pkghubrise.StatusInPreparation, e.remote(id).Status, "the retry is built with the current status")
+	assert.Equal(t, pkghubrise.StatusAwaitingCollection, e.remote(id).Status, "the retry is built with the current status")
 	link = e.link(id)
 	assert.Equal(t, domain.PushSent, link.PushState)
 	assert.Nil(t, link.NeedsAttention, "the parked flag is lifted once the order is sent")
@@ -191,7 +191,7 @@ func TestTooOldRowsAreNotSent(t *testing.T) {
 
 		require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 		e.drainAll()
-		assert.Equal(t, pkghubrise.StatusInPreparation, e.remote(id).Status)
+		assert.Equal(t, pkghubrise.StatusAccepted, e.remote(id).Status)
 	})
 }
 
@@ -202,7 +202,7 @@ func TestRowsOfAnOrderThatNeverReachedHubRiseAreSkipped(t *testing.T) {
 	e.drainAll()
 	// The link lost its HubRise id (a manual repair): a status row has nothing to patch.
 	e.exec(`UPDATE hubrise_orders SET hubrise_order_id = NULL WHERE order_id = $1`, id)
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	e.drainAll()
 	assert.Empty(t, e.patches())
 	assert.Equal(t, domain.OutboxSkipped, e.outboxRows(id, domain.OutboxOrderStatus)[0].State)
@@ -212,7 +212,7 @@ func TestRowsWithoutALinkOrAnOrderAreSkipped(t *testing.T) {
 	e := newEnv(t)
 	id := e.order(orderSpec{})
 	// Hand-made rows: a status row and a create row for an order with no link.
-	e.rawRow("order_status", &id, `{"status":"CONFIRMED"}`)
+	e.rawRow("order_status", &id, `{"status":"PREPARING"}`)
 	e.rawRow("order_create", &id, `{}`)
 	e.rawRow("order_create", nil, `{}`)
 	e.rawRow("order_status", nil, `{}`)
@@ -275,7 +275,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		e, id := setup(t)
 		oid := id
 		e.exec(`UPDATE hubrise_orders SET hubrise_order_id = 'gone' WHERE order_id = $1`, oid)
-		e.setStatus(oid, "CONFIRMED")
+		e.setStatus(oid, "PREPARING")
 		e.drainAll()
 		link := e.link(oid)
 		assert.Equal(t, e.remote(oid).ID, *link.HubriseOrderID, "backfilled through private_ref")
@@ -290,8 +290,8 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		e.rawRow("order_create", &oid, `{}`, "sent")
 		e.srv.ClearRequests()
 		hideRemote(t, e, oid)
-		e.setStatus(oid, "CONFIRMED")
 		e.setStatus(oid, "PREPARING")
+		e.setStatus(oid, "AWAITING_PICK_UP")
 		e.drainAll()
 
 		creates := e.outboxRows(oid, domain.OutboxOrderCreate)
@@ -301,7 +301,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 			assert.Equal(t, domain.OutboxSkipped, r.State, "covered by the re-created order")
 		}
 		assert.Equal(t, domain.PushSent, e.link(oid).PushState)
-		assert.Equal(t, pkghubrise.StatusInPreparation, e.remote(oid).Status, "created again with the current status")
+		assert.Equal(t, pkghubrise.StatusAwaitingCollection, e.remote(oid).Status, "created again with the current status")
 	})
 	t.Run("a second loss parks the row and flags the order", func(t *testing.T) {
 		e, id := setup(t)
@@ -309,7 +309,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		e.exec(`UPDATE hubrise_orders SET hubrise_order_id = 'ghost' WHERE order_id = $1`, oid)
 		e.rawRow("order_create", &oid, `{}`, "sent")
 		hideRemote(t, e, oid)
-		e.setStatus(oid, "CONFIRMED")
+		e.setStatus(oid, "PREPARING")
 		e.drainAll()
 		rows := e.outboxRows(oid, domain.OutboxOrderStatus)
 		assert.Equal(t, domain.OutboxParked, rows[0].State)
@@ -319,7 +319,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		e, id := setup(t)
 		oid := id
 		e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPatch, Path: e.ordersPath(), Status: 404, Times: 1})
-		e.setStatus(oid, "CONFIRMED")
+		e.setStatus(oid, "PREPARING")
 		e.drainAll()
 		assert.Equal(t, domain.OutboxParked, e.outboxRows(oid, domain.OutboxOrderStatus)[0].State)
 	})
@@ -328,7 +328,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		oid := id
 		e.exec(`UPDATE hubrise_orders SET hubrise_order_id = 'gone' WHERE order_id = $1`, oid)
 		e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPatch, Path: e.ordersPath(), Status: 404, Times: 2})
-		e.setStatus(oid, "CONFIRMED")
+		e.setStatus(oid, "PREPARING")
 		e.drainAll()
 		assert.Equal(t, domain.OutboxParked, e.outboxRows(oid, domain.OutboxOrderStatus)[0].State)
 	})
@@ -337,7 +337,7 @@ func TestAMissingOrderIsRecoveredOnTheStatusPath(t *testing.T) {
 		oid := id
 		e.exec(`UPDATE hubrise_orders SET hubrise_order_id = 'gone' WHERE order_id = $1`, oid)
 		e.srv.AddFault(hubrisetest.Fault{Method: http.MethodGet, Path: e.ordersPath(), Status: 503})
-		e.setStatus(oid, "CONFIRMED")
+		e.setStatus(oid, "PREPARING")
 		e.drain()
 		assert.Equal(t, domain.OutboxPending, e.outboxRows(oid, domain.OutboxOrderStatus)[0].State)
 	})
@@ -413,7 +413,7 @@ func TestADisabledConnectionMakesNoCallAndNoRow(t *testing.T) {
 			e := newEnv(t, withSeed(seed...))
 			id := e.order(orderSpec{})
 			e.ready(id)
-			e.setStatus(id, "CONFIRMED")
+			e.setStatus(id, "PREPARING")
 			e.drainAll()
 			require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 			assert.Empty(t, e.srv.Requests(), "zero HTTP calls")
@@ -427,7 +427,7 @@ func TestAConnectionThatWasNeverMadeDoesNothing(t *testing.T) {
 	e := newEnv(t, withoutConnection())
 	id := e.order(orderSpec{})
 	e.ready(id)
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	e.drainAll()
 	require.NoError(t, e.push.Reconciler.RunOnce(t.Context()))
 	assert.Empty(t, e.srv.Requests())
@@ -440,7 +440,7 @@ func TestReEnablingAfterThreeDaysAgesTheStaleRowsOut(t *testing.T) {
 	// One order is waiting to be created, another was sent and has a queued status change.
 	waiting := e.order(orderSpec{})
 	e.ready(waiting)
-	e.setStatus(waiting, "CONFIRMED")
+	e.setStatus(waiting, "PREPARING")
 	sent := e.order(orderSpec{})
 	e.ready(sent)
 	// Let only the second one go out, then pause.

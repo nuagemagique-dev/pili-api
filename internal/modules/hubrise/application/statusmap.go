@@ -10,9 +10,12 @@ import (
 
 // statusPairs is the local to HubRise mapping of section 7.1 of the plan, in the outbound direction.
 // PENDING and FAILED have no entry on purpose: they are never pushed as a status change.
+//
+// Since CONFIRMED was merged into PREPARING (migration 20261103140000), accepting an order moves it
+// straight to PREPARING, so PREPARING is pushed as accepted. An EPOS that then reports
+// in_preparation is already in step (see LocalStatusFor and StatusMismatches).
 var statusPairs = []domain.StatusPair{
-	{Local: domain.LocalConfirmed, Remote: string(hubrise.StatusAccepted)},
-	{Local: domain.LocalPreparing, Remote: string(hubrise.StatusInPreparation)},
+	{Local: domain.LocalPreparing, Remote: string(hubrise.StatusAccepted)},
 	{Local: domain.LocalAwaitingPickUp, Remote: string(hubrise.StatusAwaitingCollection)},
 	{Local: domain.LocalOutForDelivery, Remote: string(hubrise.StatusInDelivery)},
 	{Local: domain.LocalPickedUp, Remote: string(hubrise.StatusCompleted)},
@@ -51,9 +54,7 @@ func initialRemoteStatus(local string) hubrise.OrderStatus {
 // awaiting_collection. rejected and cancelled both cancel.
 func LocalStatusFor(remote hubrise.OrderStatus, orderType string) string {
 	switch remote.Canonical() {
-	case hubrise.StatusAccepted:
-		return domain.LocalConfirmed
-	case hubrise.StatusInPreparation:
+	case hubrise.StatusAccepted, hubrise.StatusInPreparation:
 		return domain.LocalPreparing
 	case hubrise.StatusAwaitingCollection:
 		if orderType == domain.TypePickUp {

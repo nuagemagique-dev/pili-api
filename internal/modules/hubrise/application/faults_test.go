@@ -513,7 +513,7 @@ func TestWorkerStatusRowsSurviveStoreFailures(t *testing.T) {
 		e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
 		id := e.queued(orderSpec{})
 		e.drainAll()
-		e.setStatus(id, "CONFIRMED")
+		e.setStatus(id, "PREPARING")
 		return e, id
 	}
 	t.Run("the link cannot be read", func(t *testing.T) {
@@ -542,7 +542,7 @@ func TestWorkerRecoversAMissingOrderDespiteStoreFailures(t *testing.T) {
 		} else {
 			e.exec(`UPDATE hubrise_orders SET hubrise_order_id = 'stale' WHERE order_id = $1`, id)
 		}
-		e.setStatus(id, "CONFIRMED")
+		e.setStatus(id, "PREPARING")
 		return e, id
 	}
 	pending := func(t *testing.T, e *env, id uuid.UUID, wantErr string) {
@@ -587,7 +587,7 @@ func TestPusherReportsAStoreThatIsDown(t *testing.T) {
 	e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
 	id := e.sentOrder(orderSpec{})
 	p := e.faultyPusher(newFaults("Outbox.Enqueue"))
-	require.ErrorIs(t, p.OrderStatusChanged(t.Context(), id, "CONFIRMED", uuid.Nil), errStore)
+	require.ErrorIs(t, p.OrderStatusChanged(t.Context(), id, "PREPARING", uuid.Nil), errStore)
 }
 
 func TestPusherWithoutAWakeFunctionStillQueues(t *testing.T) {

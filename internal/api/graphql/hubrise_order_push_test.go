@@ -89,9 +89,9 @@ func TestCashOrderIsQueuedForHubriseAndSentWithItsCurrentStatus(t *testing.T) {
 	assert.Equal(t, 1, env.hubriseRows(t, order.ID, "order_create"))
 	assert.Empty(t, srv.Requests(), "queueing never calls HubRise from the request")
 
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 	assert.Equal(t, 1, env.hubriseRows(t, order.ID, "order_status"))
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED"})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING"})
 	assert.Equal(t, 1, env.hubriseRows(t, order.ID, "order_status"), "no transition, no row")
 
 	for range 5 {
@@ -108,13 +108,13 @@ func TestCashOrderIsQueuedForHubriseAndSentWithItsCurrentStatus(t *testing.T) {
 	assert.Empty(t, srv.RequestsTo("PATCH", "/v1/location/orders"), "the create covered the status change")
 
 	// From here on each change goes out as a PATCH.
-	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING"})
+	env.mustUpdateOrder(t, order.ID, map[string]any{"status": "AWAITING_PICK_UP"})
 	for range 3 {
 		_, err := push.Worker.DrainOnce(t.Context())
 		require.NoError(t, err)
 	}
 	remote, _ = srv.OrderByPrivateRef(order.ID)
-	assert.Equal(t, pkghubrise.StatusInPreparation, remote.Status)
+	assert.Equal(t, pkghubrise.StatusAwaitingCollection, remote.Status)
 }
 
 // An online order waits for its payment: placing it queues nothing, and the order is not pushed twice.
@@ -138,7 +138,7 @@ func TestOrdersAreUnchangedWithoutAnActiveHubriseConnection(t *testing.T) {
 		require.Nil(t, env.Resolver.Hubrise)
 		c := env.newPushCustomer(t, "standalone", false)
 		order := env.placeOrder(t, c, "fr")
-		env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+		env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 		assert.Zero(t, countRows(t, env.TestContext, `SELECT count(*) FROM hubrise_outbox`))
 		assert.Zero(t, countRows(t, env.TestContext, `SELECT count(*) FROM hubrise_orders`))
 	})
@@ -153,7 +153,7 @@ func TestOrdersAreUnchangedWithoutAnActiveHubriseConnection(t *testing.T) {
 			srv, push := env.withHubrise(t, seed...)
 			c := env.newPushCustomer(t, "paused", false)
 			order := env.placeOrder(t, c, "fr")
-			env.mustUpdateOrder(t, order.ID, map[string]any{"status": "CONFIRMED", "estimatedReadyTime": inMinutes(20)})
+			env.mustUpdateOrder(t, order.ID, map[string]any{"status": "PREPARING", "estimatedReadyTime": inMinutes(20)})
 			if name == "status sync off" {
 				assert.Equal(t, 1, env.hubriseRows(t, order.ID, "order_create"), "orders are still pushed")
 			} else {

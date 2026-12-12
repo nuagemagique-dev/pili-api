@@ -27,7 +27,7 @@ func TestRowsHubRiseRefusesAsInvalidAreParkedWhateverTheKind(t *testing.T) {
 			require.Equal(t, domain.PushSent, e.link(id).PushState)
 
 			e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPatch, Path: e.ordersPath(), Status: status, Times: 1})
-			e.setStatus(id, "CONFIRMED")
+			e.setStatus(id, "PREPARING")
 			e.drainAll()
 
 			rows := e.outboxRows(id, domain.OutboxOrderStatus)

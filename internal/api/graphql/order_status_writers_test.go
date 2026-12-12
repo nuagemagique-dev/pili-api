@@ -14,15 +14,15 @@ import (
 )
 
 // Characterization of the writers of orders.order_status. The order service's UpdateOrder is the
-// single chokepoint (see TestOrderStatusHasExactlyTwoSQLWriters in the order repository package):
+// single chokepoint (see TestOrderStatusHasExactlyThreeSQLWriters in the order repository package):
 // it is reached from the updateOrder mutation (dashboard and POS handhelds, MCP never writes
 // orders), from the Mollie webhook through paymentService.HandlePaymentFailed (covered in
-// payment/interfaces/webhook_db_test.go) and from nowhere else; CancelStaleTestOrders is the
-// other SQL writer. These tests pin what a status change does today so the later extraction of
+// payment/interfaces/webhook_db_test.go) and from nowhere else; CancelStaleTestOrders and the
+// nightly CompleteInProgressOrders are the other SQL writers. These tests pin what a status change does today so the later extraction of
 // the orchestration and the status observer prove they changed nothing.
 
 var allStatuses = []string{
-	"PENDING", "CONFIRMED", "PREPARING", "AWAITING_PICK_UP", "PICKED_UP",
+	"PENDING", "PREPARING", "AWAITING_PICK_UP", "PICKED_UP",
 	"OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED", "FAILED",
 }
 

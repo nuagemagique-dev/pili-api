@@ -248,6 +248,7 @@ func (s *orderSource) StatusMismatches(ctx context.Context, pairs []domain.Statu
 		WHERE ho.push_state = 'sent' AND ho.hubrise_order_id IS NOT NULL
 		  AND ho.last_remote_status IS DISTINCT FROM m.remote_status
 		  AND NOT (COALESCE(ho.last_remote_status, '') = 'awaiting_collection' AND o.order_type = 'DELIVERY')
+		  AND NOT (o.order_status = 'PREPARING' AND ho.last_remote_status = 'in_preparation')
 		  AND (ho.last_remote_status IS NULL
 		       OR ho.last_remote_status NOT IN ('completed', 'cancelled', 'rejected', 'delivery_failed'))
 		  AND NOT EXISTS (SELECT 1 FROM hubrise_outbox x

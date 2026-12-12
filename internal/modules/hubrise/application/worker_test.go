@@ -216,18 +216,18 @@ func TestTheCreateUsesTheCurrentStatusAndSkipsTheRowsItCovers(t *testing.T) {
 	e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
 	id := e.order(orderSpec{})
 	e.ready(id)
-	e.setStatus(id, "CONFIRMED")
 	e.setStatus(id, "PREPARING")
+	e.setStatus(id, "AWAITING_PICK_UP")
 
 	e.drainAll()
 
-	assert.Equal(t, pkghubrise.StatusInPreparation, e.remote(id).Status, "created in the state staff already moved it to")
+	assert.Equal(t, pkghubrise.StatusAwaitingCollection, e.remote(id).Status, "created in the state staff already moved it to")
 	assert.Len(t, e.posts(), 1)
 	assert.Empty(t, e.patches(), "the queued transitions are covered by the create")
 	for _, r := range e.outboxRows(id, domain.OutboxOrderStatus) {
 		assert.Equal(t, domain.OutboxSkipped, r.State)
 	}
-	assert.Equal(t, "in_preparation", *e.link(id).LastRemoteStatus)
+	assert.Equal(t, "awaiting_collection", *e.link(id).LastRemoteStatus)
 }
 
 func TestAStatusChangeEnqueuedDuringTheSendIsNotLost(t *testing.T) {
@@ -237,7 +237,7 @@ func TestAStatusChangeEnqueuedDuringTheSendIsNotLost(t *testing.T) {
 	e = newEnv(t, withClients(func(e *env) application.ClientProvider {
 		hooked := &http.Client{Transport: hookTransport{next: e.srv.HTTPClient().Transport, before: func(r *http.Request) {
 			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/location/orders") {
-				once.Do(func() { e.setStatus(id, "CONFIRMED") })
+				once.Do(func() { e.setStatus(id, "PREPARING") })
 			}
 		}}}
 		return fixedClients{c: e.srv.NewClient(t, pkghubrise.WithHTTPClient(hooked))}
@@ -257,7 +257,7 @@ func TestAStatusChangeEnqueuedDuringTheSendIsNotLost(t *testing.T) {
 	require.Len(t, e.patches(), 1)
 }
 
-func TestOutageWithThreeStatusChangesThenRecovery(t *testing.T) {
+func TestOutageWithSeveralStatusChangesThenRecovery(t *testing.T) {
 	t.Run("the create is the one failing: it goes out with the final status and nothing else", func(t *testing.T) {
 		e := newEnv(t)
 		e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
@@ -265,7 +265,6 @@ func TestOutageWithThreeStatusChangesThenRecovery(t *testing.T) {
 		e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPost, Path: e.ordersPath(), Status: 503})
 		e.ready(id)
 		e.drain()
-		e.setStatus(id, "CONFIRMED")
 		e.setStatus(id, "PREPARING")
 		e.setStatus(id, "AWAITING_PICK_UP")
 		e.clock.Advance(time.Minute)
@@ -286,9 +285,9 @@ func TestOutageWithThreeStatusChangesThenRecovery(t *testing.T) {
 		e.ready(id)
 		e.drainAll()
 		e.srv.AddFault(hubrisetest.Fault{Method: http.MethodPatch, Path: e.ordersPath(), Status: 503})
-		e.setStatus(id, "CONFIRMED")
 		e.setStatus(id, "PREPARING")
 		e.setStatus(id, "AWAITING_PICK_UP")
+		e.setStatus(id, "PICKED_UP")
 		e.drain()
 		assert.Equal(t, pkghubrise.StatusNew, e.remote(id).Status)
 
@@ -302,10 +301,10 @@ func TestOutageWithThreeStatusChangesThenRecovery(t *testing.T) {
 		}
 		require.Len(t, sent, 3)
 		assert.Contains(t, sent[0], "accepted")
-		assert.Contains(t, sent[1], "in_preparation")
-		assert.Contains(t, sent[2], "awaiting_collection")
-		assert.Equal(t, pkghubrise.StatusAwaitingCollection, e.remote(id).Status)
-		assert.Equal(t, "awaiting_collection", *e.link(id).LastRemoteStatus)
+		assert.Contains(t, sent[1], "awaiting_collection")
+		assert.Contains(t, sent[2], "completed")
+		assert.Equal(t, pkghubrise.StatusCompleted, e.remote(id).Status)
+		assert.Equal(t, "completed", *e.link(id).LastRemoteStatus)
 	})
 }
 
@@ -315,9 +314,9 @@ func TestAStatusGoingBackAndForthIsSentAsThreePatches(t *testing.T) {
 	id := e.order(orderSpec{})
 	e.ready(id)
 	e.drainAll()
-	e.setStatus(id, "CONFIRMED")
 	e.setStatus(id, "PREPARING")
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "AWAITING_PICK_UP")
+	e.setStatus(id, "PREPARING")
 	e.drainAll()
 	require.Len(t, e.patches(), 3, "no collapsing dedupe on status rows")
 	assert.Equal(t, pkghubrise.StatusAccepted, e.remote(id).Status)
@@ -329,10 +328,10 @@ func TestAStatusEqualToTheRemoteOneIsSkipped(t *testing.T) {
 	id := e.order(orderSpec{})
 	e.ready(id)
 	e.drainAll()
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	e.drainAll()
 	e.srv.ClearRequests()
-	e.setStatus(id, "CONFIRMED") // the same target again
+	e.setStatus(id, "PREPARING") // the same target again
 	e.drainAll()
 	assert.Empty(t, e.srv.Requests())
 	rows := e.outboxRows(id, domain.OutboxOrderStatus)
@@ -356,11 +355,33 @@ func TestAnOrderThatIsFinalAtHubRiseIsNotReopened(t *testing.T) {
 	assert.Equal(t, pkghubrise.StatusCompleted, e.remote(id).Status)
 }
 
+func TestAFinalStatusAtHubRiseIsNotReplacedByAnotherFinalOne(t *testing.T) {
+	// The nightly close completes every open order, including one the EPOS cancelled (kept open
+	// here because it was paid online) or whose delivery failed: HubRise must keep its status.
+	for _, final := range []pkghubrise.OrderStatus{pkghubrise.StatusCancelled, pkghubrise.StatusDeliveryFailed} {
+		t.Run(string(final), func(t *testing.T) {
+			e := newEnv(t)
+			e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
+			id := e.order(orderSpec{})
+			e.ready(id)
+			e.drainAll()
+			remote := e.remote(id)
+			require.NoError(t, e.srv.SetOrderStatus(remote.ID, final))
+			e.exec(`UPDATE hubrise_orders SET last_remote_status = $2 WHERE order_id = $1`, id, string(final))
+			e.setStatus(id, "PICKED_UP")
+			e.srv.ClearRequests()
+			e.drainAll()
+			assert.Empty(t, e.patches())
+			assert.Equal(t, final, e.remote(id).Status)
+		})
+	}
+}
+
 func TestPatchesTargetTheRemoteIdOfEveryStatus(t *testing.T) {
 	e := newEnv(t)
 	e.linkProduct(e.fx.SalmonSushi.ID, "SUSHI-SALMON")
 	cases := map[string]pkghubrise.OrderStatus{
-		"CONFIRMED": pkghubrise.StatusAccepted, "PREPARING": pkghubrise.StatusInPreparation,
+		"PREPARING":        pkghubrise.StatusAccepted,
 		"AWAITING_PICK_UP": pkghubrise.StatusAwaitingCollection, "OUT_FOR_DELIVERY": pkghubrise.StatusInDelivery,
 		"PICKED_UP": pkghubrise.StatusCompleted,
 	}

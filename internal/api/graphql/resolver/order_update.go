@@ -33,6 +33,10 @@ func (r *Resolver) ApplyOrderUpdate(ctx context.Context, id uuid.UUID, input mod
 	if err != nil {
 		return nil, orderLookupError(err)
 	}
+	if input.Status != nil {
+		status := input.Status.Normalize()
+		input.Status = &status
+	}
 
 	if err := r.refuseReopeningSettledOrder(ctx, oldOrder, input.Status); err != nil {
 		return nil, err
@@ -76,8 +80,9 @@ func (r *Resolver) ApplyOrderUpdate(ctx context.Context, id uuid.UUID, input mod
 		)
 	}
 
-	// If new status is "CONFIRMED" or "PREPARING", send the confirmation email
-	if oldOrder.OrderStatus == orderDomain.OrderStatusPending && (o.OrderStatus == orderDomain.OrderStatusConfirmed || o.OrderStatus == orderDomain.OrderStatusPreparing) {
+	// Confirming a PENDING order (it goes straight to PREPARING) sends the confirmation email
+	isInitialConfirmation := oldOrder.OrderStatus == orderDomain.OrderStatusPending && o.OrderStatus == orderDomain.OrderStatusPreparing
+	if isInitialConfirmation {
 		go func() {
 			ctx, cancel := emailContext()
 			defer cancel()
@@ -170,8 +175,6 @@ func (r *Resolver) ApplyOrderUpdate(ctx context.Context, id uuid.UUID, input mod
 	}
 
 	// If estimated ready time changed on an already-confirmed order (not the initial confirmation)
-	isInitialConfirmation := oldOrder.OrderStatus == orderDomain.OrderStatusPending &&
-		(o.OrderStatus == orderDomain.OrderStatusConfirmed || o.OrderStatus == orderDomain.OrderStatusPreparing)
 	readyTimeWasUpdated := input.EstimatedReadyTime != nil &&
 		o.EstimatedReadyTime != nil &&
 		!isInitialConfirmation &&

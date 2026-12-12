@@ -517,7 +517,7 @@ func (r *adminRig) createOrder() uuid.UUID {
 	var id uuid.UUID
 	require.NoError(r.t, r.db.GetContext(r.t.Context(), &id, `
 		INSERT INTO orders (user_id, order_status, order_type, is_online_payment, total_price, language)
-		VALUES ($1, 'CONFIRMED', 'PICKUP', false, 10, 'fr') RETURNING id`, r.fx.RegularUser.ID))
+		VALUES ($1, 'PREPARING', 'PICKUP', false, 10, 'fr') RETURNING id`, r.fx.RegularUser.ID))
 	return id
 }
 

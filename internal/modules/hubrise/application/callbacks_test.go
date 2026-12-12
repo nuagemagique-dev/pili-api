@@ -212,7 +212,7 @@ func TestThePollerRecoversTheEventsHubRiseCouldNotDeliver(t *testing.T) {
 
 	s.process()
 	assert.Len(t, s.gets(), 1, "listed events carry no state: the order is read")
-	assert.Equal(t, "CONFIRMED", s.localStatus(id))
+	assert.Equal(t, "PREPARING", s.localStatus(id))
 	assert.Equal(t, map[string]int{"done": 1}, s.eventStates())
 
 	// Nothing left: another poll changes nothing.
@@ -391,7 +391,7 @@ func TestTheProcessorRunLoopHandlesAWokenEvent(t *testing.T) {
 	s.clock.Advance(time.Minute)
 	s.eposQuiet(id, pkghubrise.StatusAccepted)
 	s.deliver() // the receiver wakes the processor
-	require.Eventually(t, func() bool { return s.localStatus(id) == "CONFIRMED" }, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return s.localStatus(id) == "PREPARING" }, 5*time.Second, 20*time.Millisecond)
 }
 
 var (

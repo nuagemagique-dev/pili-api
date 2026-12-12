@@ -68,14 +68,14 @@ func TestOrderReadyReportsMissingOrdersAndStoreFailures(t *testing.T) {
 		Source: e.mod.Source, Clock: e.clock,
 	})
 	require.Error(t, broken.OrderReady(t.Context(), uuid.New()), "the connection cannot be read")
-	require.Error(t, broken.OrderStatusChanged(t.Context(), uuid.New(), "CONFIRMED", uuid.New()))
+	require.Error(t, broken.OrderStatusChanged(t.Context(), uuid.New(), "PREPARING", uuid.New()))
 
 	linksDown := application.NewOrderPusher(application.PusherDeps{
 		Connections: e.mod.Connections, Orders: infrastructure.NewOrderLinkRepository(closed), Outbox: e.mod.Outbox,
 		Source: e.mod.Source, Clock: e.clock,
 	})
 	require.Error(t, linksDown.OrderReady(t.Context(), e.order(orderSpec{})), "the link lookup fails")
-	require.Error(t, linksDown.OrderStatusChanged(t.Context(), uuid.New(), "CONFIRMED", uuid.New()))
+	require.Error(t, linksDown.OrderStatusChanged(t.Context(), uuid.New(), "PREPARING", uuid.New()))
 }
 
 func TestOrderReadyDoesNotFailWhenTheEnqueueDoes(t *testing.T) {
@@ -100,12 +100,12 @@ func TestStatusChangesAreQueuedPerTransition(t *testing.T) {
 	e := newEnv(t)
 	id := e.order(orderSpec{})
 	e.ready(id)
-	e.setStatus(id, "CONFIRMED")
-	e.setStatus(id, "CONFIRMED") // the same target twice is still two transitions for the observer
+	e.setStatus(id, "PREPARING")
+	e.setStatus(id, "PREPARING") // the same target twice is still two transitions for the observer
 	rows := e.outboxRows(id, domain.OutboxOrderStatus)
 	require.Len(t, rows, 2, "a pending create does not stop the status rows: they wait behind it")
 	assert.NotEqual(t, *rows[0].DedupeKey, *rows[1].DedupeKey)
-	assert.Contains(t, string(rows[0].Payload), "CONFIRMED")
+	assert.Contains(t, string(rows[0].Payload), "PREPARING")
 }
 
 func TestStatusChangesWithoutAHistoryRowStillGetUniqueKeys(t *testing.T) {
@@ -113,7 +113,7 @@ func TestStatusChangesWithoutAHistoryRowStillGetUniqueKeys(t *testing.T) {
 	id := e.order(orderSpec{})
 	e.ready(id)
 	for range 2 {
-		require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "CONFIRMED", uuid.Nil))
+		require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "PREPARING", uuid.Nil))
 	}
 	rows := e.outboxRows(id, domain.OutboxOrderStatus)
 	require.Len(t, rows, 2)
@@ -132,13 +132,13 @@ func TestStatusChangesAreIgnoredWhenTheyMustNotBePushed(t *testing.T) {
 	// An order that was never pushed has no link: nothing is queued.
 	other := e.order(orderSpec{test: true})
 	e.ready(other)
-	require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), other, "CONFIRMED", uuid.New()))
+	require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), other, "PREPARING", uuid.New()))
 	assert.Empty(t, e.outboxRows(other, domain.OutboxOrderStatus))
 
 	// A parked or skipped push queues nothing either.
 	for _, state := range []domain.PushState{domain.PushParked, domain.PushSkipped} {
 		require.NoError(t, e.mod.Orders.SetPushState(t.Context(), id, state))
-		require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "CONFIRMED", uuid.New()))
+		require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "PREPARING", uuid.New()))
 		assert.Empty(t, e.outboxRows(id, domain.OutboxOrderStatus), string(state))
 	}
 
@@ -146,7 +146,7 @@ func TestStatusChangesAreIgnoredWhenTheyMustNotBePushed(t *testing.T) {
 	_, err := e.mod.Connections.UpdateSettings(t.Context(), domain.SettingsPatch{SyncStatus: ptr(false)})
 	require.NoError(t, err)
 	require.NoError(t, e.mod.Orders.SetPushState(t.Context(), id, domain.PushSent))
-	require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "CONFIRMED", uuid.New()))
+	require.NoError(t, e.push.Pusher.OrderStatusChanged(t.Context(), id, "PREPARING", uuid.New()))
 	assert.Empty(t, e.outboxRows(id, domain.OutboxOrderStatus))
 }
 
@@ -184,10 +184,10 @@ func TestTheWakeFunctionIsCalledWhenARowIsQueued(t *testing.T) {
 	id := e.order(orderSpec{})
 	e.ready(id)
 	e.ready(id) // not queued again: no wake-up
-	e.setStatus(id, "CONFIRMED")
+	e.setStatus(id, "PREPARING")
 	assert.Equal(t, 2, woken)
 	e.push.Pusher.SetWake(nil) // a nil function is replaced by a no-op
-	e.setStatus(id, "PREPARING")
+	e.setStatus(id, "AWAITING_PICK_UP")
 }
 
 func TestPooledClients(t *testing.T) {

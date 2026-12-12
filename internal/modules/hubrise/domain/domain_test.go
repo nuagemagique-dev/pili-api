@@ -221,7 +221,7 @@ func TestIsTerminalLocal(t *testing.T) {
 			t.Errorf("%s ends an order", s)
 		}
 	}
-	for _, s := range []string{domain.LocalPending, domain.LocalConfirmed, domain.LocalPreparing, domain.LocalAwaitingPickUp, domain.LocalOutForDelivery, "", "SOMETHING"} {
+	for _, s := range []string{domain.LocalPending, domain.LocalPreparing, domain.LocalAwaitingPickUp, domain.LocalOutForDelivery, "", "SOMETHING"} {
 		if domain.IsTerminalLocal(s) {
 			t.Errorf("%q does not end an order", s)
 		}

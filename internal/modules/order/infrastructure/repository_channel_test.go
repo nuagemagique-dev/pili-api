@@ -18,9 +18,9 @@ func TestOrderChannelRoundTripsAndOldOrdersReadAsNil(t *testing.T) {
 	e := newEnv(t)
 	salmon := e.fx.SalmonSushi.ID
 
-	web := e.save(t, e.newOrder(domain.OrderStatusConfirmed, func(o *domain.Order) { o.Channel = strPtr("web") }), e.line(salmon, 1, "10.00", "10.00"))
-	app := e.save(t, e.newOrder(domain.OrderStatusConfirmed, func(o *domain.Order) { o.Channel = strPtr("app") }), e.line(salmon, 1, "10.00", "10.00"))
-	old := e.save(t, e.newOrder(domain.OrderStatusConfirmed, nil), e.line(salmon, 1, "10.00", "10.00"))
+	web := e.save(t, e.newOrder(domain.OrderStatusPreparing, func(o *domain.Order) { o.Channel = strPtr("web") }), e.line(salmon, 1, "10.00", "10.00"))
+	app := e.save(t, e.newOrder(domain.OrderStatusPreparing, func(o *domain.Order) { o.Channel = strPtr("app") }), e.line(salmon, 1, "10.00", "10.00"))
+	old := e.save(t, e.newOrder(domain.OrderStatusPreparing, nil), e.line(salmon, 1, "10.00", "10.00"))
 	e.exec(t, `UPDATE orders SET channel = NULL WHERE id = $1`, old.ID) // as written before the migration
 
 	channelOf := func(o *domain.Order) string {
