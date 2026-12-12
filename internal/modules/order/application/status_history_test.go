@@ -15,11 +15,12 @@ import (
 // histRepo records status history rows and can fail selected calls.
 type histRepo struct {
 	fakeOrderRepo
-	history    []domain.OrderStatus
-	historyErr error
-	findErr    error
-	updateErr  error
-	saveErr    error
+	history       []domain.OrderStatus
+	lastHistoryID uuid.UUID
+	historyErr    error
+	findErr       error
+	updateErr     error
+	saveErr       error
 }
 
 func (h *histRepo) Save(ctx context.Context, o *domain.Order, op *[]domain.OrderProductRaw) (*domain.Order, *[]domain.OrderProductRaw, error) {
@@ -43,9 +44,13 @@ func (h *histRepo) Update(ctx context.Context, o *domain.Order) error {
 	return h.fakeOrderRepo.Update(ctx, o)
 }
 
-func (h *histRepo) InsertStatusHistory(_ context.Context, _ uuid.UUID, s domain.OrderStatus) error {
+func (h *histRepo) InsertStatusHistory(_ context.Context, _ uuid.UUID, s domain.OrderStatus) (uuid.UUID, error) {
 	h.history = append(h.history, s)
-	return h.historyErr
+	if h.historyErr != nil {
+		return uuid.Nil, h.historyErr
+	}
+	h.lastHistoryID = uuid.New()
+	return h.lastHistoryID, nil
 }
 
 func newHistRepo(status domain.OrderStatus, code *string) *histRepo {
@@ -90,11 +95,11 @@ func TestCreateOrderRecordsInitialStatus(t *testing.T) {
 }
 
 func TestUpdateOrderStatusHistory(t *testing.T) {
-	confirmed, canceled := domain.OrderStatusPreparing, domain.OrderStatusCanceled
+	preparing, canceled := domain.OrderStatusPreparing, domain.OrderStatusCanceled
 
 	t.Run("a status change writes exactly one history row", func(t *testing.T) {
 		repo := newHistRepo(domain.OrderStatusPending, nil)
-		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil); err != nil {
+		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(repo.history) != 1 || repo.history[0] != domain.OrderStatusPreparing {
@@ -107,7 +112,7 @@ func TestUpdateOrderStatusHistory(t *testing.T) {
 
 	t.Run("same status writes no history row", func(t *testing.T) {
 		repo := newHistRepo(domain.OrderStatusPreparing, nil)
-		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, nil); err != nil {
+		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(repo.history) != 0 {
@@ -144,7 +149,7 @@ func TestUpdateOrderStatusHistory(t *testing.T) {
 		}
 
 		repo = newHistRepo(domain.OrderStatusPending, nil)
-		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &confirmed, nil, &reason); err != nil {
+		if err := NewOrderService(repo, nil).UpdateOrder(t.Context(), repo.order.ID, &preparing, nil, &reason); err != nil {
 			t.Fatal(err)
 		}
 		if repo.updatedOrder.CancellationReason != nil {

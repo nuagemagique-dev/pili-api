@@ -98,6 +98,34 @@ func TestCloseDay(t *testing.T) {
 		}
 	})
 
+	t.Run("each completed order is reported to the status observer", func(t *testing.T) {
+		repo := newHistRepo(domain.OrderStatusPending, nil)
+		repo.completed = []*domain.Order{a, b}
+		svc := NewOrderService(repo, nil)
+		obs := &recordingObserver{}
+		svc.SetStatusObserver(obs)
+		if _, err := svc.CloseDay(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		seen := obs.seen()
+		if len(seen) != 2 || seen[0].orderID != a.ID || seen[0].status != domain.OrderStatusDelivered ||
+			seen[1].orderID != b.ID || seen[1].status != domain.OrderStatusPickedUp {
+			t.Fatalf("observed = %+v", seen)
+		}
+		if seen[1].historyID == uuid.Nil || seen[1].historyID != repo.lastHistoryID {
+			t.Errorf("history id = %s, want %s", seen[1].historyID, repo.lastHistoryID)
+		}
+
+		// A history row that cannot be written still reports the change, without an id.
+		repo.historyErr = errors.New("history down")
+		if _, err := svc.CloseDay(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if seen := obs.seen(); len(seen) != 4 || seen[3].historyID != uuid.Nil {
+			t.Fatalf("observed = %+v", seen)
+		}
+	})
+
 	t.Run("a failed update is returned", func(t *testing.T) {
 		repo := newHistRepo(domain.OrderStatusPending, nil)
 		repo.completeErr = errors.New("db down")
